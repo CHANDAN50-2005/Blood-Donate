@@ -1,329 +1,446 @@
-import React, { useState } from "react";
-import LifecycleTracker from "../components/LifecycleTracker";
+import React, { useState, useEffect, useMemo } from "react";
+import { api } from "../api";
+import { socketService } from "../services/socket";
+import DonorCard from "./DonorCard";
+import LiveTicker from "../components/LiveTicker";
+import ABOCompatibilityMatrix from "../components/ABOCompatibilityMatrix";
 
-export default function Dashboard({ 
-  user, 
-  requests, 
-  camps,
-  setActiveView, 
-  onOpenScheduleModal, 
-  onOpenDonateModal, 
-  onOpenEligibilityModal,
-  onOpenCampModal,
-}) {
-  const mainRequests = requests.filter(r => r.id !== "req-4");
-  const urgentFeaturedRequest = requests.find(r => r.id === "req-4");
+export default function Dashboard({ user, onUpdateUser, onOpenChat, onNavigateToMap }) {
+  const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [isAvailable, setIsAvailable] = useState(user?.isAvailable ?? true);
+  const [rankedData, setRankedData] = useState(null);
+  const [evaluatingReqId, setEvaluatingReqId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterType, setFilterType] = useState("all"); // 'all' | 'critical' | 'o-neg' | 'verified'
 
-  // Active lifecycle request (simulate en_route)
-  const activeRequest = requests.find(r => r.lifecycle === "en_route" || r.lifecycle === "matched");
+  const filteredRequests = useMemo(() => {
+    return requests.filter(req => {
+      const matchSearch = !searchQuery || (
+        req.patientName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        req.hospital?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        req.bloodType?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        req.description?.toLowerCase().includes(searchQuery.toLowerCase())
+      );
+      if (!matchSearch) return false;
+      if (filterType === "critical") return req.priority?.toLowerCase() === "critical";
+      if (filterType === "o-neg") return req.bloodType === "O-";
+      if (filterType === "verified") return req.verifiedByDoctor === true;
+      return true;
+    });
+  }, [requests, searchQuery, filterType]);
 
-  const getEligibilityDate = () => {
-    const today = new Date();
-    today.setDate(today.getDate() + user.daysToEligibility);
-    return today.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+  useEffect(() => {
+    if (user && user.isAvailable !== undefined) {
+      setIsAvailable(user.isAvailable);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    fetchActiveRequests();
+
+    socketService.on("new_emergency_alert", (newReq) => {
+      setRequests((prev) => [newReq, ...prev]);
+    });
+    socketService.on("request_accepted", (updatedReq) => {
+      setRequests((prev) => prev.map((r) => (r._id === updatedReq._id ? updatedReq : r)));
+    });
+
+    return () => {
+      socketService.off("new_emergency_alert");
+      socketService.off("request_accepted");
+    };
+  }, []);
+
+  const fetchActiveRequests = async () => {
+    setLoading(true);
+    try {
+      const res = await api.getRequests();
+      setRequests(res.filter(r => r.lifecycle !== "closed" && r.lifecycle !== "completed"));
+    } catch (err) {
+      console.error("Failed to load requests:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleToggleAvailability = async () => {
+    const nextVal = !isAvailable;
+    setIsAvailable(nextVal);
+    try {
+      const updated = await api.updateUser({ isAvailable: nextVal });
+      if (onUpdateUser) onUpdateUser(updated);
+    } catch (err) {
+      alert("Failed to update availability: " + err.message);
+      setIsAvailable(!nextVal);
+    }
+  };
+
+  const handleAIMatchScore = async (reqDoc) => {
+    setEvaluatingReqId(reqDoc._id);
+    try {
+      const res = await api.rankDonors(reqDoc);
+      const myMatch = res.rankedDonors?.find(d => (d._id || d.id) === (user?._id || user?.id));
+      if (myMatch) {
+        setRankedData({ requestId: reqDoc._id, ...myMatch });
+      } else {
+        setRankedData({ requestId: reqDoc._id, aiScore: 40, matchReason: "Compatible region donor" });
+      }
+    } catch (err) {
+      console.error("AI ranking error:", err);
+    } finally {
+      setEvaluatingReqId(null);
+    }
+  };
+
+  const handleAcceptRequest = (reqDoc) => {
+    if (!isAvailable) {
+      if (!window.confirm("You are currently marked as Unavailable. Switch to Available and accept this emergency?")) return;
+      handleToggleAvailability();
+    }
+    socketService.acceptRequest({
+      requestId: reqDoc._id,
+      donorId: user?._id || "demo-donor",
+      donorName: user?.name || "Alex Rivera",
+      donorPhone: user?.phone || "+1 (555) 123-4567",
+      donorLat: user?.location?.lat || 30.27,
+      donorLng: user?.location?.lng || -97.75
+    });
+    alert(`You have accepted the emergency response for ${reqDoc.patientName}! Live GPS route tracking has initiated.`);
+    if (onNavigateToMap) onNavigateToMap(reqDoc);
   };
 
   return (
-    <div className="space-y-8 animate-fadeIn">
-      {/* Predictive Shortage Banner */}
-      <div className="flex items-center gap-3 bg-amber-50 border border-amber-200 rounded-xl px-5 py-3.5 animate-slideInDown">
-        <span className="material-symbols-outlined text-amber-500 flex-shrink-0" style={{ fontVariationSettings: "'FILL' 1" }}>psychology</span>
-        <div className="flex-1 min-w-0">
-          <p className="text-sm font-bold text-amber-700">AI Shortage Forecast</p>
-          <p className="text-xs text-amber-600/80 truncate">O- and B- projected critically low this holiday weekend. Consider scheduling now.</p>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-fadeIn">
+      
+      {/* Live Network Telemetry Ticker */}
+      <LiveTicker region={user?.location?.city ? `${user.location.city} Emergency Sector` : "Texas Central Trauma Sector"} />
+
+      {/* Top Welcome Banner & Availability Switch */}
+      <div className="bg-gradient-to-r from-primary via-primary-container to-secondary rounded-3xl p-6 sm:p-8 text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-6">
+        <div className="absolute -right-10 -bottom-10 w-64 h-64 bg-white/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="space-y-2 z-10 max-w-2xl">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-black uppercase tracking-wider">
+            <span className="material-symbols-outlined text-sm" style={{ fontVariationSettings: "'FILL' 1" }}>volunteer_activism</span>
+            <span>Verified Hero Hub · Level: {user?.status || "Gold Donor"}</span>
+          </div>
+          <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
+            Welcome back, {user?.name || "Alex Rivera"}!
+          </h1>
+          <p className="text-white/90 text-sm sm:text-base font-medium">
+            You are currently eligible to donate Whole Blood. Keep your GPS emergency radar active to respond to local trauma alerts.
+          </p>
         </div>
-        <button onClick={onOpenScheduleModal}
-          className="flex-shrink-0 text-xs bg-amber-500 text-white font-bold px-3 py-1.5 rounded-full hover:bg-amber-600 transition-colors">
-          Schedule
-        </button>
+
+        {/* Big Toggle Switch */}
+        <div className="bg-white/10 backdrop-blur-md p-5 rounded-2xl border border-white/20 flex flex-col items-center sm:items-end gap-3 z-10 shrink-0">
+          <span className="text-xs font-bold uppercase tracking-wider text-white/80">Emergency Radar Status</span>
+          <button
+            type="button"
+            onClick={handleToggleAvailability}
+            className={`px-6 py-3 rounded-2xl font-black text-sm flex items-center gap-2.5 transition-all shadow-lg hover:scale-105 active:scale-95 ${
+              isAvailable
+                ? "bg-emerald-500 text-white shadow-emerald-500/30"
+                : "bg-surface-container-high text-on-surface-variant"
+            }`}
+          >
+            <span className={`w-3 h-3 rounded-full ${isAvailable ? "bg-white animate-ping" : "bg-on-surface-variant"}`} />
+            <span>{isAvailable ? "AVAILABLE FOR EMERGENCIES" : "UNAVAILABLE (SLEEP MODE)"}</span>
+          </button>
+          <span className="text-[10px] text-white/70 text-center sm:text-right">
+            {isAvailable ? "Receiving push broadcasts within 15 miles" : "Muted from urgent trauma broadcasts"}
+          </span>
+        </div>
       </div>
 
-      {/* Hero Section */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-stack-gap">
-        {/* Welcome & Eligibility Card */}
-        <div className="lg:col-span-8 space-y-stack-gap">
-          <div className="relative bg-surface-container-low rounded-xl p-8 overflow-hidden border border-outline-variant/20 shadow-sm">
-            <div className="relative z-10 max-w-md">
-              <h1 className="font-headline-lg text-headline-lg text-on-surface mb-2">
-                Welcome back, {user.name.split(" ")[0]}!
-              </h1>
-              <p className="font-body-lg text-body-lg text-on-surface-variant mb-6">
-                Your community is stronger because of you. You've helped save {user.livesSaved} lives this year.
-              </p>
-              <div className="flex flex-wrap gap-4">
-                <button onClick={onOpenScheduleModal}
-                  className="bg-gradient-to-r from-primary to-primary-container text-on-primary px-6 py-3 rounded-full font-label-md text-label-md shadow-md shadow-primary/20 hover:scale-105 active:scale-95 transition-transform">
-                  Schedule Donation
-                </button>
-                <button onClick={() => setActiveView("profile")}
-                  className="bg-surface-container-highest text-on-surface px-6 py-3 rounded-full font-label-md text-label-md hover:bg-surface-container-high transition-colors active:scale-95">
-                  View Impact
-                </button>
+      {/* Gamification, Stats & Donor Card Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        
+        {/* Left 2 Cols: Stats & Gamification Progress */}
+        <div className="lg:col-span-2 space-y-6">
+          
+          {/* 4 Stat Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-5 rounded-2xl border border-outline-variant/40 shadow-sm hover:-translate-y-1 hover:shadow-xl hover:shadow-primary/10 transition-all duration-300 group">
+              <div className="flex items-center justify-between text-primary mb-2">
+                <span className="material-symbols-outlined text-2xl group-hover:scale-110 transition-transform" style={{ fontVariationSettings: "'FILL' 1" }}>bloodtype</span>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-primary/10">Lifetime</span>
               </div>
+              <p className="text-2xl sm:text-3xl font-black text-on-surface font-mono">{user?.totalUnits || 12}</p>
+              <p className="text-xs font-bold text-on-surface-variant mt-0.5">Units Donated</p>
             </div>
-            <div className="absolute right-0 bottom-0 opacity-10 pointer-events-none transform translate-y-1/4 translate-x-1/4">
-              <span className="material-symbols-outlined text-[300px]" style={{ fontVariationSettings: "'FILL' 1" }}>diversity_1</span>
+
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-5 rounded-2xl border border-outline-variant/40 shadow-sm hover:-translate-y-1 hover:shadow-xl hover:shadow-red-500/10 transition-all duration-300 group">
+              <div className="flex items-center justify-between text-red-600 mb-2">
+                <span className="material-symbols-outlined text-2xl group-hover:scale-110 transition-transform" style={{ fontVariationSettings: "'FILL' 1" }}>favorite</span>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-red-50 text-red-600">3x Multiplier</span>
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-on-surface font-mono">{user?.livesSaved || 36}</p>
+              <p className="text-xs font-bold text-on-surface-variant mt-0.5">Lives Saved</p>
+            </div>
+
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-5 rounded-2xl border border-outline-variant/40 shadow-sm hover:-translate-y-1 hover:shadow-xl hover:shadow-amber-500/10 transition-all duration-300 group">
+              <div className="flex items-center justify-between text-amber-600 mb-2">
+                <span className="material-symbols-outlined text-2xl group-hover:scale-110 transition-transform" style={{ fontVariationSettings: "'FILL' 1" }}>military_tech</span>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-50 text-amber-600">Rewards</span>
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-on-surface font-mono">{user?.rewardPoints || 2400}</p>
+              <p className="text-xs font-bold text-on-surface-variant mt-0.5">Hero Points</p>
+            </div>
+
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-5 rounded-2xl border border-outline-variant/40 shadow-sm hover:-translate-y-1 hover:shadow-xl hover:shadow-emerald-500/10 transition-all duration-300 group">
+              <div className="flex items-center justify-between text-emerald-600 mb-2">
+                <span className="material-symbols-outlined text-2xl group-hover:scale-110 transition-transform" style={{ fontVariationSettings: "'FILL' 1" }}>verified</span>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-50 text-emerald-600">56-Day Rule</span>
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-emerald-600 font-mono">0 DAYS</p>
+              <p className="text-xs font-bold text-on-surface-variant mt-0.5">Eligible Now!</p>
             </div>
           </div>
 
-          {/* Eligibility Progress */}
-          <div className="bg-surface-container-lowest rounded-xl p-6 border border-outline-variant/30 shadow-sm shadow-primary/5">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="font-label-md text-label-md text-on-surface-variant uppercase tracking-wider">Next Eligible Donation</h3>
-              <span className="text-primary font-bold font-label-md text-label-md">
-                {user.daysToEligibility > 0 ? `${user.daysToEligibility} Days Left` : "Eligible Now"}
+          {/* Gamification Progress & Badges */}
+          <div className="bg-white dark:bg-surface-dim p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-on-surface flex items-center gap-2">
+                  <span>Next Milestone: Platinum Hero Card</span>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-primary/10 text-primary font-bold">Level 4</span>
+                </h3>
+                <p className="text-xs text-on-surface-variant">Donate 3 more times to unlock Platinum VIP health screenings</p>
+              </div>
+              <span className="text-lg font-black font-mono text-primary">80%</span>
+            </div>
+
+            <div className="w-full bg-surface-container-low h-3.5 rounded-full overflow-hidden p-0.5 border border-outline-variant/30">
+              <div className="w-[80%] h-full bg-gradient-to-r from-primary to-secondary rounded-full transition-all duration-1000" />
+            </div>
+
+            {/* Badges */}
+            <div className="pt-2 border-t border-outline-variant/20">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant mb-3">Earned Achievements & Badges</p>
+              <div className="flex flex-wrap gap-2.5">
+                {(user?.badges || ["Universal Donor", "Speed Demon", "Life Saver III"]).map((badge, idx) => (
+                  <div
+                    key={idx}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500/10 to-yellow-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold flex items-center gap-2 shadow-2xs hover:scale-105 transition-transform"
+                  >
+                    <span className="material-symbols-outlined text-base text-amber-600" style={{ fontVariationSettings: "'FILL' 1" }}>
+                      {idx === 0 ? "military_tech" : idx === 1 ? "flash_on" : "shield"}
+                    </span>
+                    <span>{badge}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        {/* Right Col: Digital Donor ID Card */}
+        <div className="flex flex-col justify-between">
+          <DonorCard user={user} />
+        </div>
+      </div>
+
+      {/* Interactive ABO Compatibility Matrix */}
+      <ABOCompatibilityMatrix defaultType={user?.bloodType || "O+"} />
+
+      {/* Live Emergency Alerts Queue */}
+      <div className="space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl sm:text-2xl font-black text-on-surface flex items-center gap-2">
+              <span>Live Emergency Radar Queue</span>
+              <span className="px-2.5 py-0.5 rounded-full bg-red-600/10 text-red-600 text-xs font-extrabold border border-red-500/20 animate-pulse">
+                {filteredRequests.length} Urgent Broadcasts
               </span>
-            </div>
-            <div className="h-4 w-full bg-surface-container-high rounded-full overflow-hidden">
-              <div className="h-full bg-gradient-to-r from-primary to-primary-container rounded-full transition-all duration-1000"
-                style={{ width: `${Math.max(0, Math.min(100, ((56 - user.daysToEligibility) / 56) * 100))}%` }} />
-            </div>
-            <p className="mt-4 font-body-md text-body-md text-on-surface-variant">
-              {user.daysToEligibility > 0
-                ? `You're almost ready to be a hero again! Mark ${getEligibilityDate()} on your calendar.`
-                : "You are eligible to donate whole blood today! Click Schedule to make an appointment."}
+            </h2>
+            <p className="text-xs text-on-surface-variant">
+              Algorithmic compatibility matching for donors within your 15-mile vicinity
             </p>
           </div>
+          <button onClick={fetchActiveRequests} className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-primary transition-all self-start md:self-center">
+            <span className={`material-symbols-outlined ${loading ? "animate-spin" : ""}`}>refresh</span>
+          </button>
         </div>
 
-        {/* Featured Critical Alert Sidebar */}
-        <div className="lg:col-span-4 h-full">
-          {urgentFeaturedRequest ? (
-            <div className="bg-white rounded-xl border-2 border-primary/20 p-6 flex flex-col h-full bento-card relative overflow-hidden transition-all hover:scale-[1.01]">
-              <div className="absolute top-0 right-0 p-4">
-                <span className="bg-primary text-white text-[10px] px-2 py-1 rounded-full font-bold animate-pulse-urgent uppercase">Urgent</span>
-              </div>
-              <div className="mb-6">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-r from-primary to-primary-container flex items-center justify-center mb-4 shadow-md shadow-primary/20">
-                  <span className="material-symbols-outlined text-white" style={{ fontVariationSettings: "'FILL' 1" }}>emergency</span>
-                </div>
-                <h2 className="font-headline-md text-headline-md text-primary mb-2">Critical Need: {urgentFeaturedRequest.bloodType}</h2>
-                <p className="font-body-md text-body-md text-on-surface-variant leading-relaxed">{urgentFeaturedRequest.description}</p>
-                {urgentFeaturedRequest.component && (
-                  <span className="inline-block mt-2 text-[10px] bg-primary/10 text-primary px-2 py-0.5 rounded-full font-bold uppercase">
-                    {urgentFeaturedRequest.component}
-                  </span>
-                )}
-              </div>
-              <div className="mt-auto space-y-4">
-                <div className="bg-primary/5 rounded-lg p-4 flex items-center gap-4 border border-primary/5">
-                  <span className="material-symbols-outlined text-primary">location_on</span>
-                  <span className="font-label-md text-label-md text-on-surface">{urgentFeaturedRequest.distance}</span>
-                </div>
-                <button onClick={() => onOpenDonateModal(urgentFeaturedRequest)}
-                  className="w-full bg-gradient-to-r from-primary to-primary-container text-on-primary py-4 rounded-xl font-bold hover:scale-[1.02] active:scale-98 transition-transform flex items-center justify-center gap-2 shadow-lg shadow-primary/20">
-                  Respond Now
-                  <span className="material-symbols-outlined">arrow_forward</span>
-                </button>
-              </div>
-              <div className="absolute inset-0 opacity-[0.03] pointer-events-none select-none"
-                style={{ backgroundImage: "radial-gradient(#b7131a 2px, transparent 2px)", backgroundSize: "20px 20px" }} />
-            </div>
-          ) : (
-            <div className="bg-white rounded-xl border border-outline-variant/30 p-6 flex flex-col h-full items-center justify-center text-center">
-              <span className="material-symbols-outlined text-secondary text-5xl mb-4">check_circle</span>
-              <h2 className="font-headline-md text-headline-md text-on-surface mb-2">All Safe!</h2>
-              <p className="text-on-surface-variant text-sm">No critical shortages reported at this hour.</p>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Donation Lifecycle Tracker */}
-      {activeRequest && (
-        <section className="bg-white rounded-xl border border-outline-variant/20 shadow-sm p-6 animate-fadeIn">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="font-bold text-on-surface">Your Active Donation</h2>
-              <p className="text-xs text-on-surface-variant mt-0.5">
-                {activeRequest.hospital} · {activeRequest.bloodType} · Case {activeRequest.patientCaseId}
-              </p>
-            </div>
-            <button
-              onClick={() => onOpenDonateModal(activeRequest)}
-              className="text-xs text-primary font-bold border border-primary/30 px-3 py-1.5 rounded-full hover:bg-primary/5 transition-colors"
-            >
-              View Details
-            </button>
-          </div>
-          <LifecycleTracker currentState={activeRequest.lifecycle} />
-        </section>
-      )}
-
-      {/* Quick Stats Grid */}
-      <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-stack-gap">
-        {[
-          { icon: "volunteer_activism", label: "Lives Saved",   value: "1,284",                   sub: "Saves 3 Lives",  color: "bg-secondary-container text-on-secondary-container" },
-          { icon: "group",             label: "Total Donors",   value: "45.2k",                   sub: "",               color: "bg-tertiary-fixed text-on-tertiary-fixed" },
-          { icon: "local_hospital",    label: "Active Camps",   value: "18",                      sub: "",               color: "bg-primary-fixed text-on-primary-fixed" },
-          { icon: "star",              label: "Vital Points",   value: user.rewardPoints?.toLocaleString() || (user.totalUnits * 200), sub: "earned", color: "bg-secondary-fixed text-on-secondary-fixed" },
-        ].map((stat) => (
-          <div key={stat.label}
-            className="bg-surface-container-lowest p-6 rounded-xl border border-outline-variant/30 bento-card flex items-center gap-4 transition-all hover:translate-y-[-2px]">
-            <div className={`w-12 h-12 rounded-full flex items-center justify-center ${stat.color}`}>
-              <span className="material-symbols-outlined">{stat.icon}</span>
-            </div>
-            <div>
-              <p className="font-label-md text-label-md text-on-surface-variant">{stat.label}</p>
-              <p className="font-headline-md text-headline-md text-on-surface">{stat.value}</p>
-            </div>
-            {stat.sub && (
-              <div className="ml-auto bg-secondary/10 px-2 py-1 rounded text-secondary text-[10px] font-bold uppercase">{stat.sub}</div>
+        {/* Search Bar & Filter Pills */}
+        <div className="bg-white/80 dark:bg-surface-dim/80 backdrop-blur-md p-4 rounded-2xl border border-outline-variant/40 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="relative w-full md:w-80">
+            <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant text-lg">
+              search
+            </span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search hospital, patient, or blood group..."
+              className="w-full pl-10 pr-4 py-2 bg-surface-container-low border border-outline-variant rounded-xl text-xs text-on-surface outline-none focus:border-primary transition-all"
+            />
+            {searchQuery && (
+              <button onClick={() => setSearchQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface">
+                <span className="material-symbols-outlined text-sm">close</span>
+              </button>
             )}
           </div>
-        ))}
-      </section>
 
-      {/* Main Content: Quick Actions & Nearby Requests */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Quick Actions Panel */}
-        <div className="lg:col-span-4 space-y-6">
-          <h2 className="font-headline-md text-headline-md text-on-surface">Quick Actions</h2>
-          <div className="grid grid-cols-1 gap-4">
+          <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto justify-start md:justify-end">
             {[
-              { icon: "person_search", label: "Find Donors", sub: "Search your local network", view: "search" },
-              { icon: "add_alert",     label: "Request Blood", sub: "Immediate emergency broadcast", view: "request" },
-            ].map(a => (
-              <button key={a.view} onClick={() => setActiveView(a.view)}
-                className="flex items-center gap-4 p-5 bg-white rounded-xl border border-outline-variant/30 hover:border-primary/50 transition-all hover:shadow-md group text-left">
-                <div className="w-14 h-14 rounded-2xl bg-surface-container-high flex items-center justify-center group-hover:bg-primary-fixed transition-colors">
-                  <span className="material-symbols-outlined text-primary text-3xl">{a.icon}</span>
-                </div>
-                <div>
-                  <p className="font-headline-md text-[18px] text-on-surface leading-tight">{a.label}</p>
-                  <p className="font-body-md text-sm text-on-surface-variant">{a.sub}</p>
-                </div>
+              { id: "all", label: "All Alerts", icon: "emergency" },
+              { id: "critical", label: "🚨 Critical Priority", icon: "warning" },
+              { id: "o-neg", label: "O- Universal Only", icon: "bloodtype" },
+              { id: "verified", label: "MD Verified", icon: "verified" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setFilterType(tab.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  filterType === tab.id
+                    ? "bg-primary text-white shadow-md shadow-primary/20 scale-102"
+                    : "bg-surface-container-low border border-outline-variant/40 text-on-surface-variant hover:text-on-surface hover:bg-surface-container"
+                }`}
+              >
+                <span className="material-symbols-outlined text-sm" style={{ fontVariationSettings: "'FILL' 1" }}>{tab.icon}</span>
+                <span>{tab.label}</span>
               </button>
             ))}
-            <button onClick={onOpenEligibilityModal}
-              className="flex items-center gap-4 p-5 bg-white rounded-xl border border-outline-variant/30 hover:border-primary/50 transition-all hover:shadow-md group text-left">
-              <div className="w-14 h-14 rounded-2xl bg-surface-container-high flex items-center justify-center group-hover:bg-primary-fixed transition-colors">
-                <span className="material-symbols-outlined text-primary text-3xl">fact_check</span>
-              </div>
-              <div>
-                <p className="font-headline-md text-[18px] text-on-surface leading-tight">Check Eligibility</p>
-                <p className="font-body-md text-sm text-on-surface-variant">Quick questionnaire before donation</p>
-              </div>
-            </button>
-            <button onClick={() => setActiveView("donor-card")}
-              className="flex items-center gap-4 p-5 bg-gradient-to-r from-primary/5 to-primary-container/5 rounded-xl border border-primary/20 hover:border-primary/40 transition-all hover:shadow-md group text-left">
-              <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center group-hover:bg-primary/20 transition-colors">
-                <span className="material-symbols-outlined text-primary text-3xl">qr_code_2</span>
-              </div>
-              <div>
-                <p className="font-headline-md text-[18px] text-on-surface leading-tight">My Donor Card</p>
-                <p className="font-body-md text-sm text-on-surface-variant">QR code for fast hospital check-in</p>
-              </div>
-            </button>
           </div>
         </div>
 
-        {/* Nearby Active Requests */}
-        <div className="lg:col-span-8 space-y-6">
-          <div className="flex justify-between items-end">
-            <div>
-              <h2 className="font-headline-md text-headline-md text-on-surface">Nearby Active Requests</h2>
-              <p className="font-body-md text-on-surface-variant">Helping lives in your neighborhood</p>
-            </div>
-            <button onClick={() => setActiveView("search")} className="text-primary font-bold font-label-md hover:underline">View All</button>
+        {loading ? (
+          <div className="py-16 text-center text-on-surface-variant">
+            <span className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto block mb-4" />
+            <p className="font-bold text-sm">Scanning regional trauma wards and emergency broadcasts...</p>
           </div>
-          <div className="space-y-4">
-            {mainRequests.map((req) => (
-              <div key={req.id}
-                className="flex flex-col md:flex-row md:items-center gap-6 p-6 bg-white rounded-xl border border-outline-variant/30 shadow-sm hover:shadow-md transition-shadow">
-                <div className="flex items-center gap-4 min-w-[200px]">
-                  <div className="w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center text-primary font-bold text-xl">
-                    {req.bloodType}
-                  </div>
-                  <div>
-                    <p className="font-bold text-on-surface">{req.hospital}</p>
-                    <p className="text-sm text-on-surface-variant">{req.distance}</p>
-                    {req.component && <p className="text-[10px] text-on-surface-variant/70">{req.component} · {req.units} unit{req.units !== 1 ? "s" : ""}</p>}
-                  </div>
-                </div>
-                <div className="flex-1">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase ${
-                      req.priority === "high" || req.priority === "critical"
-                        ? "bg-error/10 text-error"
-                        : "bg-surface-container-highest text-on-surface-variant"
-                    }`}>{req.priority} Priority</span>
-                    <span className="bg-secondary/10 text-secondary px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-tight">{req.impact}</span>
-                    {req.matchedDonors > 0 && (
-                      <span className="bg-primary/5 text-primary px-2 py-0.5 rounded text-[10px] font-bold">
-                        {req.matchedDonors} matched
-                      </span>
-                    )}
-                  </div>
-                  <p className="font-body-md text-on-surface-variant text-sm leading-relaxed">{req.description}</p>
-                </div>
-                <button onClick={() => onOpenDonateModal(req)}
-                  className="px-6 py-2.5 rounded-full border border-primary text-primary font-bold font-label-md hover:bg-primary hover:text-white transition-all active:scale-95">
-                  Donate
-                </button>
-              </div>
-            ))}
+        ) : filteredRequests.length === 0 ? (
+          <div className="p-12 text-center bg-surface-container-lowest rounded-3xl border border-outline-variant/40 space-y-2">
+            <span className="material-symbols-outlined text-4xl text-emerald-500" style={{ fontVariationSettings: "'FILL' 1" }}>verified</span>
+            <h3 className="text-base font-black text-on-surface">No Matching Alerts Found</h3>
+            <p className="text-xs text-on-surface-variant max-w-md mx-auto">
+              No emergency broadcasts match your current filter criteria ({searchQuery || filterType}). Try clearing filters to see all sector alerts!
+            </p>
+            {(searchQuery || filterType !== "all") && (
+              <button
+                onClick={() => { setSearchQuery(""); setFilterType("all"); }}
+                className="mt-3 px-4 py-2 rounded-xl bg-primary text-white text-xs font-bold shadow-sm hover:bg-primary/90"
+              >
+                Reset Filters
+              </button>
+            )}
           </div>
-        </div>
-      </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-6">
+            {filteredRequests.map((req) => {
+              const isAcceptedByMe = req.acceptedDonorId === (user?._id || user?.id) || req.acceptedDonorName === user?.name;
+              const aiInfo = rankedData?.requestId === req._id ? rankedData : null;
 
-      {/* Blood Camps Section */}
-      {camps && camps.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex justify-between items-end">
-            <div>
-              <h2 className="font-headline-md text-headline-md text-on-surface">Upcoming Blood Drives</h2>
-              <p className="text-on-surface-variant text-sm">Register for local donation camps near you</p>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {camps.map((camp, idx) => {
-              const pct = Math.round((camp.slotsBooked / camp.slotsTotal) * 100);
-              const remaining = camp.slotsTotal - camp.slotsBooked;
               return (
-                <div key={camp.id}
-                  className={`bg-white rounded-xl p-5 border transition-all hover:shadow-md bento-card animate-fadeIn ${
-                    camp.registered ? "border-secondary/30 bg-secondary/5" : "border-outline-variant/30"
+                <div
+                  key={req._id || req.id}
+                  className={`bg-white dark:bg-surface-dim rounded-3xl p-6 sm:p-8 shadow-xl border transition-all relative overflow-hidden ${
+                    isAcceptedByMe ? "border-amber-500 shadow-amber-500/10" : "border-outline-variant/40 hover:border-primary/40"
                   }`}
-                  style={{ animationDelay: `${idx * 80}ms` }}>
-                  {camp.registered && (
-                    <div className="flex items-center gap-1.5 mb-3">
-                      <span className="material-symbols-outlined text-secondary text-sm" style={{ fontVariationSettings: "'FILL' 1" }}>check_circle</span>
-                      <span className="text-[10px] font-bold text-secondary uppercase">You're Registered</span>
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-outline-variant/20">
+                    <div className="flex items-center gap-4">
+                      <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-red-600 to-rose-600 text-white font-black text-xl flex items-center justify-center shadow-lg shadow-red-500/20 shrink-0">
+                        {req.bloodType}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-lg font-black text-on-surface">{req.patientName}</h3>
+                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-red-50 dark:bg-red-950/40 text-red-600 border border-red-200">
+                            {req.priority || "CRITICAL"}
+                          </span>
+                          {req.verifiedByDoctor && (
+                            <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 flex items-center gap-1">
+                              <span className="material-symbols-outlined text-xs" style={{ fontVariationSettings: "'FILL' 1" }}>verified</span>
+                              <span>MD Verified</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-on-surface-variant font-medium mt-1 flex items-center gap-2">
+                          <span className="material-symbols-outlined text-sm text-primary">local_hospital</span>
+                          <span>{req.hospital} · {req.units || 2} Units Required · {req.distance || "1.2 mi away"}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        onClick={() => handleAIMatchScore(req)}
+                        disabled={evaluatingReqId === req._id}
+                        className="px-3.5 py-2.5 rounded-xl bg-purple-500/10 border border-purple-500/30 text-purple-700 dark:text-purple-300 hover:bg-purple-500/20 text-xs font-bold flex items-center gap-1.5 transition-all"
+                        title="Calculate my AI compatibility score for this case"
+                      >
+                        <span className={`material-symbols-outlined text-base text-purple-600 ${evaluatingReqId === req._id ? "animate-spin" : ""}`} style={{ fontVariationSettings: "'FILL' 1" }}>
+                          auto_awesome
+                        </span>
+                        <span>{aiInfo ? `AI Match: ${aiInfo.aiScore}%` : "AI Smart Match"}</span>
+                      </button>
+
+                      <button
+                        onClick={() => onOpenChat && onOpenChat(req)}
+                        className="px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant text-on-surface text-xs font-bold hover:border-primary transition-all flex items-center gap-1.5"
+                      >
+                        <span className="material-symbols-outlined text-base">forum</span>
+                        <span>Chat</span>
+                      </button>
+
+                      {isAcceptedByMe ? (
+                        <button
+                          onClick={() => onNavigateToMap && onNavigateToMap(req)}
+                          className="px-5 py-2.5 rounded-xl bg-amber-500 text-amber-950 font-black text-xs shadow-md shadow-amber-500/30 animate-pulse flex items-center gap-1.5"
+                        >
+                          <span className="material-symbols-outlined text-base">navigation</span>
+                          <span>En Route (View Map)</span>
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleAcceptRequest(req)}
+                          className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-700 text-white font-black text-xs shadow-lg shadow-red-500/30 hover:scale-105 active:scale-95 transition-all flex items-center gap-1.5"
+                        >
+                          <span className="material-symbols-outlined text-base" style={{ fontVariationSettings: "'FILL' 1" }}>volunteer_activism</span>
+                          <span>Accept & Respond</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* AI Match Explanation Box */}
+                  {aiInfo && (
+                    <div className="mt-4 p-4 rounded-2xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800/40 text-purple-900 dark:text-purple-200 text-xs flex items-center justify-between animate-fadeIn">
+                      <div className="flex items-center gap-3">
+                        <span className="material-symbols-outlined text-xl text-purple-600" style={{ fontVariationSettings: "'FILL' 1" }}>stars</span>
+                        <div>
+                          <p className="font-bold">Why You Are a Match: {aiInfo.matchReason}</p>
+                          <p className="text-[11px] text-purple-700 dark:text-purple-300 mt-0.5">Estimated transit time by vehicle: ~{aiInfo.estimatedArrivalMinutes || 12} minutes ({req.distance || "1.2 mi"}).</p>
+                        </div>
+                      </div>
+                      <span className="text-base font-black font-mono px-3 py-1 rounded bg-purple-600 text-white shadow-xs">
+                        {aiInfo.aiScore}% Match
+                      </span>
                     </div>
                   )}
-                  <h3 className="font-bold text-on-surface mb-0.5">{camp.name}</h3>
-                  <p className="text-xs text-on-surface-variant mb-1">{camp.organizer}</p>
-                  <div className="flex items-center gap-1.5 text-xs text-on-surface-variant mb-1">
-                    <span className="material-symbols-outlined text-sm">calendar_today</span>
-                    {camp.date} · {camp.time}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs text-on-surface-variant mb-4">
-                    <span className="material-symbols-outlined text-sm">location_on</span>
-                    {camp.location}
-                  </div>
-                  {/* Capacity bar */}
-                  <div className="mb-4">
-                    <div className="flex justify-between text-[10px] font-bold mb-1">
-                      <span className="text-on-surface-variant">{pct}% full</span>
-                      <span className={remaining < 20 ? "text-error" : "text-secondary"}>{remaining} slots left</span>
+
+                  <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs bg-surface-container-low p-4 rounded-2xl border border-outline-variant/30">
+                    <div>
+                      <span className="font-bold text-on-surface">Emergency Description:</span>{" "}
+                      <span className="text-on-surface-variant">{req.description || "Urgent whole blood transfusion needed."}</span>
                     </div>
-                    <div className="h-1.5 bg-surface-container-high rounded-full overflow-hidden">
-                      <div className="h-full bg-gradient-to-r from-secondary to-primary rounded-full transition-all duration-1000" style={{ width: `${pct}%` }} />
+                    <div className="flex items-center gap-4 text-[11px] font-mono shrink-0">
+                      <span>Posted: {req.postedAt || "just now"}</span>
+                      <span>Reward: <strong className="text-amber-600">+250 Pts</strong></span>
                     </div>
                   </div>
-                  {!camp.registered && (
-                    <button onClick={() => onOpenCampModal(camp)}
-                      className="w-full py-2.5 bg-gradient-to-r from-secondary to-secondary/80 text-white font-bold text-sm rounded-lg hover:scale-[1.02] active:scale-95 transition-all">
-                      Register Now
-                    </button>
-                  )}
                 </div>
               );
             })}
           </div>
-        </section>
-      )}
+        )}
+      </div>
+
     </div>
   );
 }

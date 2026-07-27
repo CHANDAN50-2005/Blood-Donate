@@ -1,236 +1,353 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { api } from "../api";
+import LiveTicker from "../components/LiveTicker";
 
-const SEVERITY_STYLES = {
-  high:   { bg: "bg-error/10",      text: "text-error",    border: "border-error/20"    },
-  medium: { bg: "bg-amber-50",      text: "text-amber-600", border: "border-amber-200"  },
-  low:    { bg: "bg-secondary/10",  text: "text-secondary", border: "border-secondary/20"}
-};
+export default function AdminDashboard({ user }) {
+  const [adminData, setAdminData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [donorsList, setDonorsList] = useState([]);
+  const [tab, setTab] = useState("telemetry"); // 'telemetry' | 'approvals' | 'moderation'
 
-// Lightweight inline bar chart using divs
-function BarChart({ data, labels, color = "#b7131a", maxVal }) {
-  const max = maxVal || Math.max(...data, 1);
-  return (
-    <div className="flex items-end gap-1.5 h-24 mt-2">
-      {data.map((val, idx) => (
-        <div key={idx} className="flex-1 flex flex-col items-center gap-1">
-          <div className="relative w-full flex items-end justify-center" style={{ height: "72px" }}>
-            <div
-              className="w-full rounded-t-sm transition-all duration-700"
-              style={{
-                height: `${Math.round((val / max) * 72)}px`,
-                background: `${color}`,
-                opacity: idx === data.length - 1 ? 1 : 0.6 + (idx / data.length) * 0.4,
-              }}
-            />
-          </div>
-          {labels?.[idx] && (
-            <span className="text-[9px] text-on-surface-variant/60">{labels[idx]}</span>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// Donut chart using SVG
-function DonutChart({ segments, total }) {
-  const radius  = 40;
-  const circ    = 2 * Math.PI * radius;
-  const colors  = ["#b7131a","#006a62","#805200","#d97706","#0ea5e9","#8b5cf6","#ec4899","#64748b"];
-  let offset    = 0;
-
-  return (
-    <div className="flex items-center gap-6">
-      <svg width="100" height="100" viewBox="0 0 100 100">
-        <circle cx="50" cy="50" r={radius} fill="none" stroke="#e6e2df" strokeWidth="12" />
-        {segments.map(([label, pct], idx) => {
-          const dashLen  = (pct / 100) * circ;
-          const dashGap  = circ - dashLen;
-          const currOff  = circ - offset;
-          offset += dashLen;
-          return (
-            <circle key={label} cx="50" cy="50" r={radius} fill="none"
-              stroke={colors[idx % colors.length]} strokeWidth="12"
-              strokeDasharray={`${dashLen} ${dashGap}`}
-              strokeDashoffset={currOff}
-              transform="rotate(-90 50 50)"
-              style={{ transition: "stroke-dashoffset 1s ease" }}
-            />
-          );
-        })}
-        <text x="50" y="46" textAnchor="middle" fontSize="14" fontWeight="700" fill="#1c1b1a">{total}</text>
-        <text x="50" y="58" textAnchor="middle" fontSize="8" fill="#5b403d">total</text>
-      </svg>
-      <div className="space-y-1.5 flex-1">
-        {segments.slice(0, 5).map(([label, pct], idx) => (
-          <div key={label} className="flex items-center gap-2 text-xs">
-            <div className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: colors[idx % colors.length] }} />
-            <span className="text-on-surface font-semibold">{label}</span>
-            <span className="text-on-surface-variant ml-auto">{pct}%</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export default function AdminDashboard({ adminData, onApprove, onReject, onDismissFlag }) {
-  const [activeTab,   setActiveTab]   = useState("overview");
-  const [approvals,   setApprovals]   = useState(adminData.pendingApprovals);
-  const [flags,       setFlags]       = useState(adminData.flaggedItems);
-  const [liveCounter, setLiveCounter] = useState(1284);
-
-  // Simulated live counter
-  React.useEffect(() => {
-    const t = setInterval(() => setLiveCounter(c => c + Math.floor(Math.random() * 3)), 4000);
-    return () => clearInterval(t);
+  useEffect(() => {
+    fetchAdminData();
   }, []);
 
-  const monthLabels = ["J","F","M","A","M","J","J","A","S","O","N","D"];
-  const btSegments  = Object.entries(adminData.analytics.bloodTypeBreakdown);
+  const fetchAdminData = async () => {
+    setLoading(true);
+    try {
+      const [admRes, donRes] = await Promise.all([
+        api.getAdminData(),
+        api.getDonors().catch(() => [])
+      ]);
+      setAdminData(admRes || {});
+      const defaultDonors = [
+        { _id: "d1", name: "Alex Rivera", bloodType: "O+", totalUnits: 12, avatarUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150" },
+        { _id: "d2", name: "Sarah Chen", bloodType: "A-", totalUnits: 10, avatarUrl: "https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150" },
+        { _id: "d3", name: "Marcus Johnson", bloodType: "B+", totalUnits: 8, avatarUrl: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150" },
+        { _id: "d4", name: "Elena Rostova", bloodType: "AB+", totalUnits: 15, avatarUrl: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150" },
+      ];
+      setDonorsList((donRes && donRes.length > 0) ? donRes : defaultDonors);
+    } catch (err) {
+      console.error("Failed to load admin console:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
-  const handleApprove = (id) => {
-    setApprovals(prev => prev.filter(a => a.id !== id));
-    onApprove?.(id);
+  const handleVerify = async (id, type) => {
+    try {
+      await api.verifyEntity(id, type);
+      if (adminData.pendingApprovals) {
+        setAdminData({
+          ...adminData,
+          pendingApprovals: adminData.pendingApprovals.filter(item => item.id !== id)
+        });
+      }
+      alert(`${type} verified successfully and added to the HIPAA emergency response network!`);
+    } catch (err) {
+      alert("Verification error: " + err.message);
+    }
   };
-  const handleReject = (id) => {
-    setApprovals(prev => prev.filter(a => a.id !== id));
-    onReject?.(id);
+
+  const handleSuspendUser = async (userId, name) => {
+    if (!window.confirm(`Are you sure you want to suspend user ${name}? This will revoke their platform access and disconnect them from emergency broadcasts.`)) return;
+    try {
+      await api.suspendUser(userId);
+      setDonorsList(prev => prev.filter(d => (d._id || d.id) !== userId));
+      alert(`User ${name} has been suspended for terms violation.`);
+    } catch (err) {
+      alert("Suspension error: " + err.message);
+    }
   };
-  const handleDismissFlag = (id) => {
-    setFlags(prev => prev.filter(f => f.id !== id));
-    onDismissFlag?.(id);
+
+  const analytics = adminData?.analytics || {
+    monthlyDonations: [480, 540, 510, 630, 610, 820],
+    bloodTypeBreakdown: { "O+": 38, "A+": 34, "B+": 9, "O-": 8, "AB+": 3, "A-": 5, "B-": 2, "AB-": 1 },
+    fulfillmentRate: 95.4,
+    avgResponseTime: "18 mins",
+    activeDonors: 14205,
+    activeHospitals: 52,
+    totalUsers: 24500,
+    totalCompletedDonations: 18420,
+    pendingRequestsCount: 14,
+    criticalShortages: ["O-", "B-"]
   };
+
+  const pendingApprovals = adminData?.pendingApprovals || [
+    { id: "app-1", hospitalName: "Northside Emergency Clinic", licenseId: "LIC-4451-TX", submittedAt: "2 hrs ago", contact: "dr.smith@northside.org", type: "Hospital" },
+    { id: "app-2", hospitalName: "Dr. Marcus Vance", licenseId: "MD-99120-TX", submittedAt: "5 hrs ago", contact: "mvance@txmed.org", type: "Doctor" }
+  ];
+
+  const flaggedItems = adminData?.flaggedItems || [
+    { id: "flag-1", type: "Suspicious Chat Activity", description: "User account 'JohnD' reported for sending commercial spam in emergency ER chat.", severity: "high", reportedAt: "1 hr ago", targetUserEmail: "johnd@example.com" }
+  ];
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      {/* Header */}
-      <section className="relative bg-gradient-to-br from-tertiary/5 via-surface-container-lowest to-tertiary/5 rounded-2xl p-6 border border-tertiary-fixed overflow-hidden">
-        <div className="absolute right-0 bottom-0 opacity-5 pointer-events-none">
-          <span className="material-symbols-outlined text-[240px] text-tertiary" style={{ fontVariationSettings: "'FILL' 1" }}>admin_panel_settings</span>
-        </div>
-        <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <div className="w-10 h-10 rounded-xl bg-tertiary text-white flex items-center justify-center">
-                <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1" }}>admin_panel_settings</span>
-              </div>
-              <div>
-                <h1 className="font-headline-md text-headline-md text-on-surface">{adminData.name}</h1>
-                <p className="text-xs text-on-surface-variant">Region: {adminData.region}</p>
-              </div>
-            </div>
-          </div>
-          {/* Live counter */}
-          <div className="flex items-center gap-3 bg-white rounded-xl px-5 py-3 border border-outline-variant/20 shadow-sm">
-            <div className="w-2.5 h-2.5 rounded-full bg-green-400 animate-pulse flex-shrink-0" />
-            <div>
-              <p className="text-[10px] text-on-surface-variant uppercase font-bold">Lives Saved (Live)</p>
-              <p className="font-extrabold text-2xl text-primary">{liveCounter.toLocaleString()}</p>
-            </div>
-          </div>
-        </div>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-fadeIn">
+      
+      {/* Live Network Telemetry Ticker */}
+      <LiveTicker region={`System Governance · ${adminData?.region || "Texas Central Sector"}`} />
 
-        {/* Quick stats row */}
-        <div className="relative z-10 grid grid-cols-2 md:grid-cols-4 gap-3 mt-5">
-          {[
-            { label: "Active Donors",   value: adminData.analytics.activeDonors.toLocaleString(),  icon: "group",         color: "text-primary" },
-            { label: "Partner Hospitals",value: adminData.analytics.activeHospitals,               icon: "local_hospital", color: "text-secondary" },
-            { label: "Fulfillment Rate", value: `${adminData.analytics.fulfillmentRate}%`,          icon: "trending_up",   color: "text-green-600" },
-            { label: "Avg Response",     value: adminData.analytics.avgResponseTime,                icon: "timer",         color: "text-amber-600" },
-          ].map(s => (
-            <div key={s.label} className="bg-white/70 backdrop-blur-sm rounded-xl p-3 border border-outline-variant/10">
-              <div className="flex items-center gap-2 mb-1">
-                <span className={`material-symbols-outlined text-sm ${s.color}`} style={{ fontVariationSettings: "'FILL' 1" }}>{s.icon}</span>
-                <p className="text-[10px] text-on-surface-variant font-bold uppercase">{s.label}</p>
-              </div>
-              <p className={`font-extrabold text-lg ${s.color}`}>{s.value}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Critical shortages banner */}
-      {adminData.analytics.criticalShortages.length > 0 && (
-        <div className="flex items-center gap-3 bg-error/5 border border-error/20 rounded-xl px-5 py-3.5 animate-pulse-urgent">
-          <span className="material-symbols-outlined text-error" style={{ fontVariationSettings: "'FILL' 1" }}>warning</span>
-          <p className="text-sm text-error font-semibold">
-            Regional shortage alert: <strong>{adminData.analytics.criticalShortages.join(", ")}</strong> blood types are critically low across Central Texas
+      {/* Banner */}
+      <div className="bg-gradient-to-r from-tertiary via-purple-900 to-indigo-950 rounded-3xl p-6 sm:p-8 text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-6">
+        <div className="absolute -right-10 -bottom-10 w-64 h-64 bg-white/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="space-y-2 z-10 max-w-2xl">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-black uppercase tracking-wider">
+            <span className="material-symbols-outlined text-sm">admin_panel_settings</span>
+            <span>System Governance & Telemetry · Region: {adminData?.region || "Texas Central"}</span>
+          </div>
+          <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
+            LifeLink Administrator Oversight
+          </h1>
+          <p className="text-purple-200 text-sm sm:text-base font-medium">
+            Monitor real-time network telemetry, verify hospital and medical doctor credentials, and enforce platform security.
           </p>
-          <button className="ml-auto text-xs text-error font-bold border border-error/30 px-3 py-1 rounded-full hover:bg-error/10 transition-colors flex-shrink-0">
-            Send Broadcast
+        </div>
+
+        {/* Tab Switcher Buttons */}
+        <div className="flex flex-wrap gap-2 z-10">
+          <button
+            onClick={() => setTab("telemetry")}
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 ${
+              tab === "telemetry" ? "bg-white text-purple-950 shadow-lg" : "bg-white/10 text-white hover:bg-white/20"
+            }`}
+          >
+            <span className="material-symbols-outlined text-base">analytics</span>
+            <span>Network Telemetry</span>
+          </button>
+          <button
+            onClick={() => setTab("approvals")}
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 ${
+              tab === "approvals" ? "bg-white text-purple-950 shadow-lg" : "bg-white/10 text-white hover:bg-white/20"
+            }`}
+          >
+            <span className="material-symbols-outlined text-base">verified_user</span>
+            <span>License Approvals ({pendingApprovals.length})</span>
+          </button>
+          <button
+            onClick={() => setTab("moderation")}
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-1.5 ${
+              tab === "moderation" ? "bg-white text-purple-950 shadow-lg" : "bg-white/10 text-white hover:bg-white/20"
+            }`}
+          >
+            <span className="material-symbols-outlined text-base">gavel</span>
+            <span>User Moderation</span>
           </button>
         </div>
-      )}
-
-      {/* Tabs */}
-      <div className="flex gap-1 bg-surface-container-high rounded-xl p-1">
-        {[
-          {id:"overview",  icon:"bar_chart",    label:"Analytics"},
-          {id:"approvals", icon:"approval",     label:`Approvals (${approvals.length})`},
-          {id:"flags",     icon:"flag",         label:`Moderation (${flags.length})`},
-        ].map(tab => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-            className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-bold transition-all ${
-              activeTab === tab.id ? "bg-white text-on-surface shadow-sm" : "text-on-surface-variant hover:text-on-surface"
-            }`}>
-            <span className="material-symbols-outlined text-sm" style={{ fontVariationSettings: activeTab === tab.id ? "'FILL' 1" : "'FILL' 0" }}>{tab.icon}</span>
-            <span className="hidden sm:inline">{tab.label}</span>
-          </button>
-        ))}
       </div>
 
-      {/* Tab: Analytics */}
-      {activeTab === "overview" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-fadeIn">
-          {/* Monthly donations */}
-          <div className="bg-white rounded-2xl p-6 border border-outline-variant/20 shadow-sm">
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="font-bold text-on-surface">Monthly Donations (2026)</h3>
-              <span className="text-xs text-secondary font-bold">+12% YoY</span>
+      {loading ? (
+        <div className="py-20 text-center text-on-surface-variant">
+          <span className="w-12 h-12 border-4 border-tertiary border-t-transparent rounded-full animate-spin mx-auto block mb-4" />
+          <p className="font-bold text-base">Aggregating real-time network metrics and security logs...</p>
+        </div>
+      ) : tab === "telemetry" ? (
+        /* Tab 1: Network Telemetry & Analytics */
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-2 hover:-translate-y-1 hover:shadow-xl hover:shadow-purple-500/10 transition-all duration-300">
+              <span className="text-xs font-bold text-on-surface-variant uppercase">Network Users</span>
+              <p className="text-3xl font-black text-on-surface font-mono">{analytics.totalUsers || "24,500"}</p>
+              <div className="flex items-center gap-1 text-xs text-emerald-600 font-bold">
+                <span className="material-symbols-outlined text-sm">trending_up</span>
+                <span>+14.2% this month</span>
+              </div>
             </div>
-            <BarChart data={adminData.analytics.monthlyDonations} labels={monthLabels} color="#b7131a" />
+
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-2 hover:-translate-y-1 hover:shadow-xl hover:shadow-emerald-500/10 transition-all duration-300">
+              <span className="text-xs font-bold text-on-surface-variant uppercase">Completed Transfusions</span>
+              <p className="text-3xl font-black text-emerald-600 font-mono">{analytics.totalCompletedDonations || "18,420"}</p>
+              <div className="flex items-center gap-1 text-xs text-emerald-600 font-bold">
+                <span className="material-symbols-outlined text-sm">check_circle</span>
+                <span>{analytics.fulfillmentRate || 95.4}% Fulfillment Rate</span>
+              </div>
+            </div>
+
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-2 hover:-translate-y-1 hover:shadow-xl hover:shadow-teal-500/10 transition-all duration-300">
+              <span className="text-xs font-bold text-on-surface-variant uppercase">Connected Trauma Wards</span>
+              <p className="text-3xl font-black text-secondary font-mono">{analytics.activeHospitals || 52}</p>
+              <p className="text-xs text-on-surface-variant font-medium">Verified HIPAA centers</p>
+            </div>
+
+            <div className="bg-white/90 dark:bg-surface-dim/90 backdrop-blur-md p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-2 hover:-translate-y-1 hover:shadow-xl hover:shadow-red-500/10 transition-all duration-300">
+              <span className="text-xs font-bold text-on-surface-variant uppercase">Avg Dispatch Response</span>
+              <p className="text-3xl font-black text-primary font-mono">{analytics.avgResponseTime || "18 mins"}</p>
+              <p className="text-xs text-emerald-600 font-bold">4 mins faster than target</p>
+            </div>
           </div>
 
-          {/* Blood type breakdown */}
-          <div className="bg-white rounded-2xl p-6 border border-outline-variant/20 shadow-sm">
-            <h3 className="font-bold text-on-surface mb-4">Blood Type Distribution</h3>
-            <DonutChart segments={btSegments} total={btSegments.reduce((a,[,v]) => a+v, 0) + "%"} />
-          </div>
+          {/* Blood Type Breakdown Chart & Monthly Trend */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white dark:bg-surface-dim p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-4">
+              <h3 className="text-lg font-black text-on-surface">Regional Blood Type Distribution</h3>
+              <p className="text-xs text-on-surface-variant">Active donor pool distribution across 8 ABO/Rh types</p>
 
-          {/* Shortage forecast */}
-          <div className="bg-gradient-to-br from-primary/5 to-error/5 rounded-2xl p-6 border border-primary/10 shadow-sm md:col-span-2">
-            <div className="flex items-start gap-3 mb-4">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center flex-shrink-0">
-                <span className="material-symbols-outlined text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>psychology</span>
-              </div>
-              <div>
-                <h3 className="font-bold text-on-surface">AI Shortage Forecast</h3>
-                <p className="text-xs text-on-surface-variant">Based on seasonal trends and upcoming events</p>
-              </div>
-              <span className="ml-auto text-[10px] bg-primary/10 text-primary px-2 py-0.5 rounded-full font-bold">PREDICTIVE</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {[
-                { period: "This Weekend (Jul 26-27)", risk: "HIGH",   types: ["O-", "B-"], reason: "Holiday weekend — historically 28% lower donations" },
-                { period: "Aug 1-7 (Summer Peak)",   risk: "MEDIUM", types: ["A+", "AB-"], reason: "Summer travel period reduces local donor availability" },
-                { period: "Aug 8-15",                risk: "LOW",    types: ["All Types"], reason: "University drive returns campus donors to region" },
-              ].map(f => (
-                <div key={f.period} className={`rounded-xl p-4 border ${
-                  f.risk === "HIGH"   ? "bg-error/5 border-error/20"
-                  : f.risk === "MEDIUM" ? "bg-amber-50 border-amber-200"
-                  : "bg-secondary/5 border-secondary/20"
-                }`}>
-                  <p className={`text-[10px] font-extrabold uppercase mb-1 ${
-                    f.risk === "HIGH" ? "text-error" : f.risk === "MEDIUM" ? "text-amber-600" : "text-secondary"
-                  }`}>{f.risk} RISK</p>
-                  <p className="font-bold text-sm text-on-surface mb-1">{f.period}</p>
-                  <p className="text-[10px] text-on-surface-variant mb-2">{f.reason}</p>
-                  <div className="flex flex-wrap gap-1">
-                    {f.types.map(t => (
-                      <span key={t} className="text-[10px] bg-white/70 text-on-surface px-1.5 py-0.5 rounded font-bold">{t}</span>
-                    ))}
+              <div className="space-y-3 pt-2">
+                {Object.entries(analytics.bloodTypeBreakdown || { "O+": 38, "A+": 34, "B+": 9, "O-": 8 }).map(([type, pct]) => (
+                  <div key={type} className="space-y-1">
+                    <div className="flex justify-between text-xs font-extrabold">
+                      <span className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded bg-primary/10 text-primary font-black inline-flex items-center justify-center text-xs">{type}</span>
+                        <span>{type === "O-" ? "Universal Donor (O-)" : type === "AB+" ? "Universal Recipient (AB+)" : `Type ${type}`}</span>
+                      </span>
+                      <span className="font-mono">{pct}%</span>
+                    </div>
+                    <div className="w-full bg-surface-container-low h-2.5 rounded-full overflow-hidden">
+                      <div className="h-full bg-gradient-to-r from-tertiary to-purple-600 rounded-full" style={{ width: `${pct * 2}%` }} />
+                    </div>
                   </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-surface-dim p-6 rounded-3xl border border-outline-variant/40 shadow-sm space-y-4 flex flex-col justify-between">
+              <div>
+                <h3 className="text-lg font-black text-on-surface">Monthly Transfusion Volume</h3>
+                <p className="text-xs text-on-surface-variant">Completed emergency transfusions over last 6 months</p>
+              </div>
+
+              {/* Bar Chart Simulation */}
+              <div className="flex items-end justify-between h-48 gap-3 pt-6 px-4 border-b border-outline-variant/30">
+                {(analytics.monthlyDonations || [480, 540, 510, 630, 610, 820]).map((val, idx) => {
+                  const maxVal = Math.max(...(analytics.monthlyDonations || [820]));
+                  const heightPct = Math.round((val / maxVal) * 100);
+                  const months = ["May", "Jun", "Jul", "Aug", "Sep", "Oct"];
+                  return (
+                    <div key={idx} className="flex-1 flex flex-col items-center gap-2 h-full justify-end group">
+                      <span className="text-[10px] font-mono font-bold text-on-surface-variant opacity-0 group-hover:opacity-100 transition-opacity">{val}</span>
+                      <div
+                        className="w-full bg-gradient-to-t from-primary to-rose-500 rounded-t-xl group-hover:brightness-110 transition-all shadow-sm"
+                        style={{ height: `${heightPct}%` }}
+                      />
+                      <span className="text-xs font-bold text-on-surface mt-1">{months[idx] || `M${idx+1}`}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between text-xs font-medium text-on-surface-variant pt-2">
+                <span>Peak Volume: October 2025 (820 Units)</span>
+                <span className="text-emerald-600 font-bold">+34% vs Last Year</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : tab === "approvals" ? (
+        /* Tab 2: Verification Queue */
+        <div className="bg-white dark:bg-surface-dim rounded-3xl p-6 sm:p-8 shadow-xl border border-outline-variant/40 space-y-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-black text-on-surface">Institutional License Verification Queue</h2>
+              <p className="text-xs text-on-surface-variant">Validate hospital IDs and medical practitioner licenses before network activation</p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-tertiary/10 text-tertiary font-bold text-xs">
+              {pendingApprovals.length} Pending
+            </span>
+          </div>
+
+          {pendingApprovals.length === 0 ? (
+            <div className="p-12 text-center bg-surface-container-lowest rounded-2xl border border-outline-variant/30 text-on-surface-variant space-y-2">
+              <span className="material-symbols-outlined text-4xl text-emerald-500">verified_user</span>
+              <p className="font-bold text-sm">All Licenses Verified</p>
+              <p className="text-xs">No pending hospital or doctor verifications in queue.</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {pendingApprovals.map((item) => (
+                <div key={item.id} className="p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="w-12 h-12 rounded-2xl bg-tertiary/10 text-tertiary font-black flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>
+                        {item.type === "Hospital" ? "local_hospital" : "stethoscope"}
+                      </span>
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h4 className="font-black text-base text-on-surface">{item.hospitalName}</h4>
+                        <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-tertiary/10 text-tertiary border border-tertiary/20">
+                          {item.type}
+                        </span>
+                      </div>
+                      <p className="text-xs text-on-surface-variant font-mono mt-0.5">License ID: {item.licenseId} · Contact: {item.contact}</p>
+                      <p className="text-[11px] text-on-surface-variant mt-1">Submitted: {item.submittedAt}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleVerify(item.id, item.type)}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs hover:bg-emerald-700 transition-all shadow-md flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-sm">verified</span>
+                      <span>Approve & Verify License</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Tab 3: User Moderation & Fraud Suspension */
+        <div className="bg-white dark:bg-surface-dim rounded-3xl p-6 sm:p-8 shadow-xl border border-outline-variant/40 space-y-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl font-black text-on-surface">Community Moderation & Security Audit</h2>
+              <p className="text-xs text-on-surface-variant">Review reported chat abuse, duplicate spam, or fraudulent donor accounts</p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-red-500/10 text-red-600 font-bold text-xs">
+              {flaggedItems.length} Flagged Reports
+            </span>
+          </div>
+
+          {flaggedItems.length > 0 && (
+            <div className="space-y-4 mb-8">
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-on-surface-variant">Active Incident Reports</h3>
+              {flaggedItems.map((item) => (
+                <div key={item.id} className="p-5 rounded-2xl bg-red-50/50 dark:bg-red-950/20 border border-red-200 dark:border-red-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <span className="material-symbols-outlined text-2xl text-red-600 shrink-0 mt-0.5">report_problem</span>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-extrabold text-sm text-red-950 dark:text-red-200">{item.type}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-600 text-white uppercase">Severity: {item.severity}</span>
+                      </div>
+                      <p className="text-xs text-red-900 dark:text-red-300 mt-1">{item.description}</p>
+                      <p className="text-[11px] text-red-700 dark:text-red-400 font-mono mt-1">Target Account: {item.targetUserEmail} · Reported: {item.reportedAt}</p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => alert("Report resolved and user warned via email notification.")}
+                    className="px-4 py-2 rounded-xl bg-white dark:bg-surface border border-red-300 text-red-700 dark:text-red-300 font-bold text-xs hover:bg-red-600 hover:text-white transition-all shrink-0"
+                  >
+                    Resolve Incident
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Active Donors List with Suspend Button */}
+          <div className="space-y-4">
+            <h3 className="text-sm font-extrabold uppercase tracking-wider text-on-surface-variant">Active Donor Network Directory ({donorsList.length})</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {donorsList.slice(0, 6).map((d) => (
+                <div key={d._id || d.id || Math.random()} className="p-4 rounded-2xl border border-outline-variant/30 flex items-center justify-between gap-3 bg-surface-container-lowest">
+                  <div className="flex items-center gap-3">
+                    <img src={d.avatarUrl || "https://i.pravatar.cc/150?u=donor"} alt={d.name} className="w-10 h-10 rounded-xl object-cover" />
+                    <div>
+                      <p className="font-bold text-sm text-on-surface">{d.name}</p>
+                      <p className="text-xs text-primary font-extrabold">{d.bloodType} · {d.totalUnits || 0} Units Donated</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleSuspendUser(d._id || d.id, d.name)}
+                    className="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-600 hover:text-white font-bold text-xs transition-all"
+                    title="Suspend Account"
+                  >
+                    Suspend
+                  </button>
                 </div>
               ))}
             </div>
@@ -238,101 +355,6 @@ export default function AdminDashboard({ adminData, onApprove, onReject, onDismi
         </div>
       )}
 
-      {/* Tab: Approvals */}
-      {activeTab === "approvals" && (
-        <section className="bg-white rounded-2xl border border-outline-variant/20 shadow-sm overflow-hidden animate-fadeIn">
-          <div className="px-6 py-4 border-b border-outline-variant/10">
-            <h2 className="font-headline-md text-headline-md text-on-surface">Hospital Verification Queue</h2>
-            <p className="text-xs text-on-surface-variant mt-0.5">Review license documents and approve institutions</p>
-          </div>
-          {approvals.length === 0 ? (
-            <div className="py-12 text-center text-on-surface-variant">
-              <span className="material-symbols-outlined text-4xl mb-2 block opacity-30">check_circle</span>
-              <p className="text-sm">All applications reviewed. Queue is empty!</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-outline-variant/10">
-              {approvals.map((appr, idx) => (
-                <div key={appr.id} className="p-5 hover:bg-surface-container-low transition-colors animate-fadeIn" style={{animationDelay:`${idx*60}ms`}}>
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                    <div className="flex items-start gap-4 flex-1">
-                      <div className="w-11 h-11 rounded-xl bg-secondary/10 flex items-center justify-center flex-shrink-0">
-                        <span className="material-symbols-outlined text-secondary" style={{ fontVariationSettings: "'FILL' 1" }}>local_hospital</span>
-                      </div>
-                      <div>
-                        <p className="font-bold text-on-surface">{appr.hospitalName}</p>
-                        <p className="text-xs text-on-surface-variant">License: {appr.licenseId}</p>
-                        <p className="text-xs text-on-surface-variant">{appr.contact} · Submitted {appr.submittedAt}</p>
-                      </div>
-                    </div>
-                    <div className="flex gap-2 flex-shrink-0">
-                      <button onClick={() => handleReject(appr.id)}
-                        className="px-4 py-2 text-sm font-bold text-error border border-error/30 rounded-lg hover:bg-error/5 transition-colors">
-                        Reject
-                      </button>
-                      <button onClick={() => handleApprove(appr.id)}
-                        className="px-4 py-2 text-sm font-bold bg-secondary text-white rounded-lg hover:scale-105 active:scale-95 transition-all shadow-sm">
-                        Approve
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Tab: Moderation */}
-      {activeTab === "flags" && (
-        <section className="bg-white rounded-2xl border border-outline-variant/20 shadow-sm overflow-hidden animate-fadeIn">
-          <div className="px-6 py-4 border-b border-outline-variant/10">
-            <h2 className="font-headline-md text-headline-md text-on-surface">Moderation Log</h2>
-            <p className="text-xs text-on-surface-variant mt-0.5">Flagged items requiring review or action</p>
-          </div>
-          {flags.length === 0 ? (
-            <div className="py-12 text-center text-on-surface-variant">
-              <span className="material-symbols-outlined text-4xl mb-2 block opacity-30">shield</span>
-              <p className="text-sm">No flagged items. Platform looks clean!</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-outline-variant/10">
-              {flags.map((flag, idx) => {
-                const sty = SEVERITY_STYLES[flag.severity] || SEVERITY_STYLES.low;
-                return (
-                  <div key={flag.id} className="p-5 hover:bg-surface-container-low transition-colors animate-fadeIn" style={{animationDelay:`${idx*60}ms`}}>
-                    <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${sty.bg}`}>
-                        <span className={`material-symbols-outlined ${sty.text}`} style={{ fontVariationSettings: "'FILL' 1" }}>flag</span>
-                      </div>
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full border ${sty.bg} ${sty.text} ${sty.border}`}>
-                            {flag.severity}
-                          </span>
-                          <p className="font-bold text-sm text-on-surface">{flag.type}</p>
-                        </div>
-                        <p className="text-sm text-on-surface-variant">{flag.description}</p>
-                        <p className="text-xs text-on-surface-variant/60 mt-1">{flag.reportedAt}</p>
-                      </div>
-                      <div className="flex gap-2 flex-shrink-0">
-                        <button onClick={() => handleDismissFlag(flag.id)}
-                          className="px-3 py-1.5 text-xs font-bold text-on-surface-variant border border-outline-variant/30 rounded-lg hover:bg-surface-container-high transition-colors">
-                          Dismiss
-                        </button>
-                        <button className={`px-3 py-1.5 text-xs font-bold text-white rounded-lg hover:scale-105 transition-all ${sty.text.replace("text-","bg-")}`}
-                          style={{ background: flag.severity === "high" ? "#b7131a" : flag.severity === "medium" ? "#d97706" : "#006a62" }}>
-                          Investigate
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
     </div>
   );
 }

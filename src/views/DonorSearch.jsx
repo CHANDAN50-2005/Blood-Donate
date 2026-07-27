@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import LiveTicker from "../components/LiveTicker";
 
 // Map Center: Austin, TX
 const MAP_CENTER   = [30.2672, -97.7431];
@@ -10,7 +11,7 @@ const HOSPITAL_PINS = [
   { name: "Red Cross Center",        lat: 30.2720, lng: -97.7600, bloodType: "B-", distance: "1.5 mi" },
 ];
 
-export default function DonorSearch({ donors, requests, setActiveView, onOpenDonateModal }) {
+export default function DonorSearch({ donors, requests, setActiveView, onNavigate, onOpenDonateModal }) {
   const [searchQuery,       setSearchQuery]       = useState("");
   const [selectedBloodType, setSelectedBloodType] = useState("All Types");
   const [selectedMarker,    setSelectedMarker]    = useState(null);
@@ -20,7 +21,25 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
 
   const bloodTypes = ["All Types","A+","A-","B+","B-","O+","O-","AB+","AB-"];
 
-  const filteredDonors = donors.filter(d => {
+  const currentDonors = donors || [
+    { id: "d1", name: "Alex Rivera", bloodType: "O+", lat: 30.2672, lng: -97.7431, distance: "1.2 mi", isAvailable: true, totalUnits: 12, rating: 4.9, lastDonated: "3 months ago", verified: true, avatarUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150" },
+    { id: "d2", name: "Sarah Chen", bloodType: "A-", lat: 30.2750, lng: -97.7350, distance: "2.5 mi", isAvailable: true, totalUnits: 10, rating: 5.0, lastDonated: "2 months ago", verified: true, avatarUrl: "https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150" },
+    { id: "d3", name: "Marcus Johnson", bloodType: "B+", lat: 30.2550, lng: -97.7550, distance: "3.1 mi", isAvailable: false, totalUnits: 8, rating: 4.8, lastDonated: "5 months ago", verified: true, avatarUrl: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150" },
+    { id: "d4", name: "Elena Rostova", bloodType: "AB+", lat: 30.2850, lng: -97.7250, distance: "4.0 mi", isAvailable: true, totalUnits: 15, rating: 4.9, lastDonated: "1 month ago", verified: true, avatarUrl: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150" },
+    { id: "d5", name: "David Kim", bloodType: "O-", lat: 30.2600, lng: -97.7600, distance: "1.8 mi", isAvailable: true, totalUnits: 20, rating: 5.0, lastDonated: "4 months ago", verified: true, avatarUrl: "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150" }
+  ];
+
+  const currentRequests = requests || [
+    { id: "req-1", patientName: "Emergency ICU Case #4021", bloodType: "O-", units: 4, hospital: "City Hospital", urgency: "critical", lat: 30.2756, lng: -97.7400 },
+    { id: "req-2", patientName: "Pediatric Trauma Ward", bloodType: "A+", units: 2, hospital: "St. Mary's General", urgency: "high", lat: 30.2580, lng: -97.7500 }
+  ];
+
+  const handleNav = (target) => {
+    const nav = setActiveView || onNavigate;
+    if (nav) nav(target);
+  };
+
+  const filteredDonors = currentDonors.filter(d => {
     const matchSearch = d.name.toLowerCase().includes(searchQuery.toLowerCase());
     const matchType   = selectedBloodType === "All Types" || d.bloodType === selectedBloodType;
     return matchSearch && matchType;
@@ -43,7 +62,7 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
     }).addTo(map);
 
     // Donor markers (teal)
-    donors.forEach(donor => {
+    currentDonors.forEach(donor => {
       if (!donor.lat || !donor.lng) return;
       const icon = L.divIcon({
         className: "",
@@ -80,7 +99,7 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
       map.remove();
       leafletRef.current = null;
     };
-  }, []);
+  }, [currentDonors]);
 
   const handleContactDonor = (donor) => {
     setShowTransit(true);
@@ -89,6 +108,9 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
 
   return (
     <div className="space-y-8 animate-fadeIn">
+      {/* Live Network Telemetry Ticker */}
+      <LiveTicker region="Donor Locator & Transit Radar · Central Sector" />
+
       {/* Search & Filters */}
       <section className="bg-white rounded-xl p-8 border border-outline-variant/30 shadow-sm shadow-primary/5">
         <div className="relative max-w-2xl mx-auto mb-6">
@@ -143,7 +165,7 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
           <div className="absolute bottom-4 left-4 z-[400] flex flex-col gap-2">
             <div className="bg-white/90 backdrop-blur-sm px-3 py-2 rounded-lg border border-outline-variant/20 flex items-center gap-2 shadow-sm">
               <div className="w-3 h-3 rounded-full bg-secondary flex-shrink-0" />
-              <span className="text-xs font-semibold text-on-surface">Donors ({donors.length})</span>
+              <span className="text-xs font-semibold text-on-surface">Donors ({currentDonors.length})</span>
             </div>
             <div className="bg-white/90 backdrop-blur-sm px-3 py-2 rounded-lg border border-outline-variant/20 flex items-center gap-2 shadow-sm">
               <div className="w-3 h-3 rounded-full bg-primary flex-shrink-0" />
@@ -177,8 +199,8 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
                 </button>
               ) : (
                 <button onClick={() => {
-                  const req = requests.find(r => r.hospital.includes(selectedMarker.name.split(" ")[0]));
-                  if (req) onOpenDonateModal(req);
+                  const req = currentRequests.find(r => r.hospital.includes(selectedMarker.name.split(" ")[0]));
+                  if (req && onOpenDonateModal) onOpenDonateModal(req);
                 }}
                   className="w-full bg-primary text-white font-bold py-2 rounded-lg text-xs hover:bg-primary/95 transition-colors">
                   Respond & Donate
@@ -236,7 +258,7 @@ export default function DonorSearch({ donors, requests, setActiveView, onOpenDon
               </div>
             )}
           </div>
-          <button onClick={() => setActiveView("request")}
+          <button onClick={() => handleNav("requester")}
             className="mt-6 w-full py-4 bg-primary text-on-primary rounded-lg font-headline-md text-[18px] shadow-lg shadow-primary/20 hover:scale-[1.02] active:scale-95 transition-all flex items-center justify-center gap-2">
             <span className="material-symbols-outlined">campaign</span>
             Make Urgent Request

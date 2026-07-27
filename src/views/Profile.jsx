@@ -33,24 +33,56 @@ const REWARD_OFFERS = [
   { id: "r4", name: "Book Voucher",    points: 400,  icon: "menu_book",     partner: "BookNook Partners"    },
 ];
 
-export default function Profile({ user, history, leaderboard, setActiveView, onOpenScheduleModal, onUpdateUser }) {
+export default function Profile({ user, history, leaderboard, setActiveView, onNavigate, onOpenScheduleModal, onUpdateUser }) {
   const [activeTab, setActiveTab] = useState("history");
 
-  const nextMilestone = MILESTONES.find(m => m.units > user.totalUnits);
-  const prevMilestone = [...MILESTONES].reverse().find(m => m.units <= user.totalUnits);
+  const currentUser = user || {
+    name: "Alex Rivera",
+    email: "alex.rivera@example.com",
+    phone: "+1 (555) 234-5678",
+    role: "donor",
+    status: "Active Hero",
+    bloodType: "O+",
+    totalUnits: 12,
+    livesSaved: 36,
+    rewardPoints: 2450,
+    isAvailable: true,
+    privacyMode: false,
+    location: { city: "Austin, TX" },
+    proofOfImpact: [
+      { status: "Transfused in Emergency Surgery", patientId: "#8842", hospital: "City Hospital", date: "2 weeks ago" }
+    ],
+    avatarUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
+  };
+  const currentHistory = history || [
+    { id: "h1", type: "Whole Blood", status: "Completed", hospital: "City Hospital", date: "June 14, 2026", impact: "3 Lives Helped" },
+    { id: "h2", type: "Power Red", status: "Completed", hospital: "St. Mary's General", date: "April 10, 2026", impact: "6 Lives Helped" }
+  ];
+  const currentLeaderboard = leaderboard || [
+    { id: 1, name: "Alex Rivera", bloodType: "O+", totalUnits: 12, livesSaved: 36 },
+    { id: 2, name: "Sarah Chen", bloodType: "A-", totalUnits: 10, livesSaved: 30 }
+  ];
+
+  const handleNav = (target) => {
+    const nav = setActiveView || onNavigate;
+    if (nav) nav(target);
+  };
+
+  const nextMilestone = MILESTONES.find(m => m.units > currentUser.totalUnits);
+  const prevMilestone = [...MILESTONES].reverse().find(m => m.units <= currentUser.totalUnits);
   const milestoneProgress = nextMilestone
-    ? Math.round(((user.totalUnits - (prevMilestone?.units || 0)) / (nextMilestone.units - (prevMilestone?.units || 0))) * 100)
+    ? Math.round(((currentUser.totalUnits - (prevMilestone?.units || 0)) / (nextMilestone.units - (prevMilestone?.units || 0))) * 100)
     : 100;
 
   const earnedBadges = BADGES.filter(b => b.earned);
   const lockedBadges = BADGES.filter(b => !b.earned);
 
   const toggleAvailability = () => {
-    if (onUpdateUser) onUpdateUser({ ...user, isAvailable: !user.isAvailable });
+    if (onUpdateUser) onUpdateUser({ ...currentUser, isAvailable: !currentUser.isAvailable });
   };
 
   const togglePrivacy = () => {
-    if (onUpdateUser) onUpdateUser({ ...user, privacyMode: !user.privacyMode });
+    if (onUpdateUser) onUpdateUser({ ...currentUser, privacyMode: !currentUser.privacyMode });
   };
 
   return (
@@ -63,29 +95,29 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
           {/* Avatar */}
           <div className="relative flex-shrink-0">
             <div className="w-24 h-24 rounded-2xl overflow-hidden ring-4 ring-primary/20 shadow-lg">
-              <img src={user.avatarUrl} alt={user.name} className="w-full h-full object-cover" />
+              <img src={currentUser.avatarUrl} alt={currentUser.name} className="w-full h-full object-cover" />
             </div>
             <span className="absolute -bottom-2 -right-2 bg-amber-400 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-md uppercase tracking-wide">
-              {user.status}
+              {currentUser.status}
             </span>
           </div>
 
           {/* User Info */}
           <div className="flex-1">
-            <h1 className="font-headline-lg text-headline-lg text-on-surface mb-1">{user.name}</h1>
-            <p className="text-on-surface-variant font-body-md mb-4">{user.email} • {user.phone}</p>
+            <h1 className="font-headline-lg text-headline-lg text-on-surface mb-1">{currentUser.name}</h1>
+            <p className="text-on-surface-variant font-body-md mb-4">{currentUser.email} • {currentUser.phone}</p>
             <div className="flex flex-wrap gap-3">
               <div className="flex items-center gap-2 bg-primary/10 text-primary px-4 py-2 rounded-full">
                 <span className="material-symbols-outlined text-base" style={{ fontVariationSettings: "'FILL' 1" }}>water_drop</span>
-                <span className="font-label-md text-label-md">{user.bloodType}</span>
+                <span className="font-label-md text-label-md">{currentUser.bloodType}</span>
               </div>
               <div className="flex items-center gap-2 bg-secondary/10 text-secondary px-4 py-2 rounded-full">
                 <span className="material-symbols-outlined text-base" style={{ fontVariationSettings: "'FILL' 1" }}>volunteer_activism</span>
-                <span className="font-label-md text-label-md">{user.totalUnits} Donations</span>
+                <span className="font-label-md text-label-md">{currentUser.totalUnits} Donations</span>
               </div>
               <div className="flex items-center gap-2 bg-surface-container-highest text-on-surface px-4 py-2 rounded-full">
                 <span className="material-symbols-outlined text-base" style={{ fontVariationSettings: "'FILL' 1" }}>favorite</span>
-                <span className="font-label-md text-label-md">~{user.livesSaved} Lives Saved</span>
+                <span className="font-label-md text-label-md">~{currentUser.livesSaved} Lives Saved</span>
               </div>
             </div>
           </div>
@@ -97,7 +129,7 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
               <span className="material-symbols-outlined text-base">calendar_add_on</span>
               Schedule Donation
             </button>
-            <button onClick={() => setActiveView("donor-card")}
+            <button onClick={() => handleNav("landing")}
               className="flex items-center gap-2 bg-white border border-outline-variant/30 text-on-surface px-5 py-2.5 rounded-full font-label-md text-label-md hover:bg-surface-container-low transition-colors">
               <span className="material-symbols-outlined text-base">qr_code_2</span>
               My Donor Card
@@ -110,35 +142,35 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
           {/* Availability toggle */}
           <button onClick={toggleAvailability}
             className={`flex items-center gap-3 px-4 py-3 rounded-xl border transition-all ${
-              user.isAvailable
+              currentUser.isAvailable
                 ? "bg-secondary/10 border-secondary/30 text-secondary"
                 : "bg-surface-container-highest border-outline-variant/20 text-on-surface-variant"
             }`}>
-            <div className={`relative w-11 h-6 rounded-full transition-colors ${user.isAvailable ? "bg-secondary" : "bg-surface-container-highest border border-outline-variant"}`}>
-              <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-all ${user.isAvailable ? "left-5.5 translate-x-[1px]" : "left-0.5"}`} />
+            <div className={`relative w-11 h-6 rounded-full transition-colors ${currentUser.isAvailable ? "bg-secondary" : "bg-surface-container-highest border border-outline-variant"}`}>
+              <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-all ${currentUser.isAvailable ? "left-5.5 translate-x-[1px]" : "left-0.5"}`} />
             </div>
             <div>
               <p className="font-bold text-sm leading-tight">
-                {user.isAvailable ? "Available to Donate" : "Marked as Unavailable"}
+                {currentUser.isAvailable ? "Available to Donate" : "Marked as Unavailable"}
               </p>
               <p className="text-[10px] opacity-70">Toggle visibility to the network</p>
             </div>
-            {user.isAvailable && <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse flex-shrink-0" />}
+            {currentUser.isAvailable && <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse flex-shrink-0" />}
           </button>
 
           {/* Privacy toggle */}
           <button onClick={togglePrivacy}
             className={`flex items-center gap-3 px-4 py-3 rounded-xl border transition-all ${
-              user.privacyMode
+              currentUser.privacyMode
                 ? "bg-amber-50 border-amber-200 text-amber-700"
                 : "bg-surface-container-lowest border-outline-variant/20 text-on-surface-variant"
             }`}>
-            <span className="material-symbols-outlined" style={{ fontVariationSettings: `'FILL' ${user.privacyMode ? 1 : 0}` }}>
-              {user.privacyMode ? "lock" : "lock_open"}
+            <span className="material-symbols-outlined" style={{ fontVariationSettings: `'FILL' ${currentUser.privacyMode ? 1 : 0}` }}>
+              {currentUser.privacyMode ? "lock" : "lock_open"}
             </span>
             <div>
               <p className="font-bold text-sm leading-tight">
-                {user.privacyMode ? "Contact Hidden" : "Contact Visible"}
+                {currentUser.privacyMode ? "Contact Hidden" : "Contact Visible"}
               </p>
               <p className="text-[10px] opacity-70">Reveal only when matched</p>
             </div>
@@ -149,9 +181,9 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
       {/* Stats Row */}
       <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
-          { icon: "water_drop",    label: "Total Units",  value: user.totalUnits,                   sub: "donated",       color: "text-primary bg-primary/10"    },
-          { icon: "favorite",      label: "Lives Saved",  value: `~${user.livesSaved}`,             sub: "people helped", color: "text-error bg-error/10"        },
-          { icon: "star",          label: "Vital Points", value: (user.rewardPoints || user.totalUnits * 200).toLocaleString(), sub: "earned", color: "text-amber-500 bg-amber-50" },
+          { icon: "water_drop",    label: "Total Units",  value: currentUser.totalUnits,                   sub: "donated",       color: "text-primary bg-primary/10"    },
+          { icon: "favorite",      label: "Lives Saved",  value: `~${currentUser.livesSaved}`,             sub: "people helped", color: "text-error bg-error/10"        },
+          { icon: "star",          label: "Vital Points", value: (currentUser.rewardPoints || currentUser.totalUnits * 200).toLocaleString(), sub: "earned", color: "text-amber-500 bg-amber-50" },
           { icon: "emoji_events",  label: "Badges",       value: earnedBadges.length,               sub: `of ${BADGES.length} earned`, color: "text-secondary bg-secondary/10" },
         ].map(stat => (
           <div key={stat.label}
@@ -178,11 +210,11 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
               <p className="text-xs text-on-surface-variant">Redeem for perks with partner brands</p>
             </div>
           </div>
-          <p className="text-3xl font-extrabold text-amber-600">{(user.rewardPoints || user.totalUnits * 200).toLocaleString()}</p>
+          <p className="text-3xl font-extrabold text-amber-600">{(currentUser.rewardPoints || currentUser.totalUnits * 200).toLocaleString()}</p>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {REWARD_OFFERS.map(offer => {
-            const canRedeem = (user.rewardPoints || user.totalUnits * 200) >= offer.points;
+            const canRedeem = (currentUser.rewardPoints || currentUser.totalUnits * 200) >= offer.points;
             return (
               <div key={offer.id}
                 className={`bg-white rounded-xl p-4 border text-center transition-all ${
@@ -207,7 +239,7 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
             <div>
               <h2 className="font-headline-md text-headline-md text-on-surface">Milestone Progress</h2>
               <p className="text-on-surface-variant text-sm mt-1">
-                {nextMilestone.units - user.totalUnits} more donation{nextMilestone.units - user.totalUnits !== 1 ? "s" : ""} to reach{" "}
+                {nextMilestone.units - currentUser.totalUnits} more donation{nextMilestone.units - currentUser.totalUnits !== 1 ? "s" : ""} to reach{" "}
                 <span className="font-bold text-primary">{nextMilestone.label}</span>
               </p>
             </div>
@@ -221,7 +253,7 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
           </div>
           <div className="flex justify-between">
             {MILESTONES.map(m => {
-              const isReached = user.totalUnits >= m.units;
+              const isReached = currentUser.totalUnits >= m.units;
               return (
                 <div key={m.label} className="flex flex-col items-center gap-1">
                   <div className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
@@ -253,7 +285,7 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
         {/* History Tab */}
         {activeTab === "history" && (
           <div className="p-6">
-            {history.length === 0 ? (
+            {currentHistory.length === 0 ? (
               <div className="text-center py-16">
                 <span className="material-symbols-outlined text-6xl text-on-surface-variant/30 mb-4 block">history</span>
                 <p className="text-on-surface-variant font-body-lg">No donations yet. Schedule your first one!</p>
@@ -262,7 +294,7 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
               <div className="relative">
                 <div className="absolute left-5 top-0 bottom-0 w-px bg-outline-variant/30 hidden md:block" />
                 <div className="space-y-6">
-                  {history.map((item, idx) => {
+                  {currentHistory.map((item, idx) => {
                     const typeStyle = DONATION_TYPES[item.type] || DONATION_TYPES["Whole Blood"];
                     return (
                       <div key={item.id} className="relative flex flex-col md:flex-row gap-4 md:pl-14 animate-fadeIn" style={{ animationDelay: `${idx * 80}ms` }}>
@@ -346,12 +378,12 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h3 className="font-bold text-on-surface">Regional Top Donors</h3>
-                <p className="text-xs text-on-surface-variant">{user.location?.city || "Austin, TX"} · This Month</p>
+                <p className="text-xs text-on-surface-variant">{currentUser.location?.city || "Austin, TX"} · This Month</p>
               </div>
               <span className="text-xs text-amber-600 font-bold bg-amber-50 px-2 py-1 rounded-full">+200 pts per donation</span>
             </div>
-            {leaderboard ? (
-              <LeaderboardCard donors={leaderboard} currentUserName={user.name} />
+            {currentLeaderboard ? (
+              <LeaderboardCard donors={currentLeaderboard} currentUserName={currentUser.name} />
             ) : (
               <p className="text-center text-on-surface-variant py-8">Leaderboard data unavailable.</p>
             )}
@@ -363,9 +395,9 @@ export default function Profile({ user, history, leaderboard, setActiveView, onO
           <div className="p-6 animate-fadeIn">
             <h3 className="font-bold text-on-surface mb-4">Proof of Impact</h3>
             <p className="text-sm text-on-surface-variant mb-6">See exactly where your donated units were utilized.</p>
-            {user.proofOfImpact && user.proofOfImpact.length > 0 ? (
+            {currentUser.proofOfImpact && currentUser.proofOfImpact.length > 0 ? (
               <div className="space-y-4">
-                {user.proofOfImpact.map((entry, idx) => (
+                {currentUser.proofOfImpact.map((entry, idx) => (
                   <div key={idx} className="flex gap-4 p-4 bg-surface-container-lowest rounded-xl border border-outline-variant/20 animate-fadeIn" style={{ animationDelay: `${idx * 80}ms` }}>
                     <div className="w-10 h-10 rounded-full bg-secondary/10 text-secondary flex items-center justify-center flex-shrink-0">
                       <span className="material-symbols-outlined text-base" style={{ fontVariationSettings: "'FILL' 1" }}>volunteer_activism</span>

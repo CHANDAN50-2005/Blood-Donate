@@ -1,320 +1,393 @@
-import React, { useState } from "react";
-import BloodInventoryGauge from "../components/BloodInventoryGauge";
-import LifecycleTracker from "../components/LifecycleTracker";
+import React, { useState, useEffect } from "react";
+import { api } from "../api";
+import { socketService } from "../services/socket";
+import LiveTicker from "../components/LiveTicker";
 
-const URGENCY_STYLES = {
-  critical: { badge: "bg-error/10 text-error border-error/20",    label: "CRITICAL" },
-  high:     { badge: "bg-primary/10 text-primary border-primary/20", label: "HIGH"     },
-  regular:  { badge: "bg-secondary/10 text-secondary border-secondary/20", label: "REGULAR" }
-};
+export default function HospitalConsole({ user, onOpenChat }) {
+  const [hospital, setHospital] = useState(null);
+  const [requests, setRequests] = useState([]);
+  const [shortages, setShortages] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-const LIFECYCLE_LABELS = {
-  posted:   { label: "Request Posted",    color: "text-on-surface-variant" },
-  matched:  { label: "Donor Matched",     color: "text-primary"            },
-  en_route: { label: "En Route",          color: "text-amber-600"          },
-  arrived:  { label: "Arrived",           color: "text-secondary"          },
-  complete: { label: "Complete",          color: "text-secondary"          },
-};
-
-export default function HospitalConsole({ hospital, onUpdateHospital }) {
-  const [activeTab,      setActiveTab]      = useState("inventory");
-  const [showNewReqForm, setShowNewReqForm] = useState(false);
-  const [newReq, setNewReq]               = useState({
-    bloodType: "", component: "Whole Blood", units: 1, urgency: "regular", caseId: ""
+  // Default inventory fallback if none loaded
+  const [inventory, setInventory] = useState({
+    "O-":  { units: 8,  capacity: 50 },
+    "O+":  { units: 42, capacity: 100 },
+    "A+":  { units: 35, capacity: 80 },
+    "A-":  { units: 12, capacity: 40 },
+    "B+":  { units: 20, capacity: 50 },
+    "B-":  { units: 4,  capacity: 30 },
+    "AB+": { units: 15, capacity: 30 },
+    "AB-": { units: 3,  capacity: 20 }
   });
 
-  const inventoryEntries = Object.entries(hospital.inventory);
+  useEffect(() => {
+    fetchHospitalData();
 
-  const handleBroadcast = (e) => {
-    e.preventDefault();
-    if (!newReq.bloodType) return;
-    const req = {
-      id: `hreq-${Date.now()}`,
-      bloodType:    newReq.bloodType,
-      component:    newReq.component,
-      units:        Number(newReq.units),
-      urgency:      newReq.urgency,
-      caseId:       newReq.caseId || `CMC-${Math.floor(Math.random() * 9000 + 1000)}`,
-      lifecycle:    "posted",
-      matchedCount: 0,
-      postedAt:     "just now"
+    socketService.on("hospital_updated", (updatedHosp) => {
+      setHospital(updatedHosp);
+      if (updatedHosp.inventory) setInventory(updatedHosp.inventory);
+    });
+    socketService.on("new_emergency_alert", (newReq) => {
+      setRequests((prev) => [newReq, ...prev]);
+    });
+    socketService.on("request_accepted", (updatedReq) => {
+      setRequests((prev) => prev.map((r) => (r._id === updatedReq._id ? updatedReq : r)));
+    });
+    socketService.on("donor_arrived", ({ requestId, donorName }) => {
+      setRequests((prev) => prev.map((r) => (r._id === requestId ? { ...r, lifecycle: "arrived" } : r)));
+    });
+
+    return () => {
+      socketService.off("hospital_updated");
+      socketService.off("new_emergency_alert");
+      socketService.off("request_accepted");
+      socketService.off("donor_arrived");
     };
-    const updated = { ...hospital, activeRequests: [req, ...hospital.activeRequests] };
-    onUpdateHospital(updated);
-    setShowNewReqForm(false);
-    setNewReq({ bloodType: "", component: "Whole Blood", units: 1, urgency: "regular", caseId: "" });
+  }, []);
+
+  const fetchHospitalData = async () => {
+    setLoading(true);
+    try {
+      const [hospRes, reqsRes, shortRes] = await Promise.all([
+        api.getHospital(),
+        api.getRequests(),
+        api.predictShortages().catch(() => ({ shortageAlerts: [] }))
+      ]);
+
+      if (hospRes && hospRes.name) {
+        setHospital(hospRes);
+        if (hospRes.inventory) setInventory(hospRes.inventory);
+      }
+      setRequests(reqsRes.filter(r => r.lifecycle !== "closed"));
+      setShortages(shortRes.shortageAlerts || []);
+    } catch (err) {
+      console.error("Failed to load hospital console:", err);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const criticalTypes = inventoryEntries
-    .filter(([, v]) => v.units / v.capacity < 0.4)
-    .map(([k]) => k);
+  const handleUpdateUnit = async (type, delta) => {
+    const current = inventory[type]?.units || 0;
+    const nextVal = Math.max(0, current + delta);
+    const updatedInv = {
+      ...inventory,
+      [type]: { ...inventory[type], units: nextVal }
+    };
+    setInventory(updatedInv);
+    
+    setSaving(true);
+    try {
+      await api.updateHospital({ inventory: updatedInv });
+      const shortRes = await api.predictShortages().catch(() => ({ shortageAlerts: [] }));
+      setShortages(shortRes.shortageAlerts || []);
+    } catch (err) {
+      console.error("Inventory update error:", err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmTransfusion = async (reqDoc) => {
+    if (!window.confirm(`Confirm transfusion completion for ${reqDoc.patientName}? This will deduct ${reqDoc.units || 2} units of ${reqDoc.bloodType} from inventory and reward the donor.`)) return;
+
+    try {
+      // Deduct from stock
+      const type = reqDoc.bloodType || "O+";
+      const current = inventory[type]?.units || 10;
+      const nextVal = Math.max(0, current - (reqDoc.units || 2));
+      const updatedInv = { ...inventory, [type]: { ...inventory[type], units: nextVal } };
+      setInventory(updatedInv);
+      await api.updateHospital({ inventory: updatedInv });
+
+      // Complete donation via API
+      const res = await api.completeDonation(reqDoc._id, {
+        unitsDonated: reqDoc.units || 2,
+        verifiedBy: user?.name || "Marcus Johnson (Hospital Blood Bank)"
+      });
+
+      setRequests((prev) => prev.map((r) => (r._id === reqDoc._id ? res.request : r)));
+      alert("Transfusion logged and inventory automatically updated! Hero awarded +250 points.");
+    } catch (err) {
+      alert("Error confirming transfusion: " + err.message);
+    }
+  };
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      {/* Hero Header */}
-      <section className="relative bg-gradient-to-br from-secondary/5 via-surface-container-lowest to-secondary/5 rounded-2xl p-6 border border-secondary/20 overflow-hidden">
-        <div className="absolute right-0 bottom-0 opacity-5 pointer-events-none">
-          <span className="material-symbols-outlined text-[240px] text-secondary" style={{ fontVariationSettings: "'FILL' 1" }}>local_hospital</span>
-        </div>
-        <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3 mb-2">
-              <div className="w-10 h-10 rounded-xl bg-secondary text-white flex items-center justify-center shadow-md">
-                <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1" }}>local_hospital</span>
-              </div>
-              <div>
-                <h1 className="font-headline-md text-headline-md text-on-surface">{hospital.name}</h1>
-                <p className="text-xs text-on-surface-variant">License: {hospital.licenseId}</p>
-              </div>
-              {hospital.verified && (
-                <span className="flex items-center gap-1 bg-secondary/10 text-secondary text-[10px] font-bold px-2 py-0.5 rounded-full border border-secondary/20">
-                  <span className="material-symbols-outlined text-xs" style={{ fontVariationSettings: "'FILL' 1" }}>verified</span>
-                  Verified
-                </span>
-              )}
-            </div>
-            <p className="text-sm text-on-surface-variant">{hospital.address}</p>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-fadeIn">
+      
+      {/* Live Network Telemetry Ticker */}
+      <LiveTicker region={`Blood Bank Command · ${hospital?.name || "City Medical Center"}`} />
+
+      {/* Banner */}
+      <div className="bg-gradient-to-r from-secondary via-teal-700 to-secondary-container rounded-3xl p-6 sm:p-8 text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-6">
+        <div className="absolute -right-10 -bottom-10 w-64 h-64 bg-white/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="space-y-2 z-10 max-w-2xl">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-black uppercase tracking-wider">
+            <span className="material-symbols-outlined text-sm">local_hospital</span>
+            <span>Hospital Blood Bank Telemetry · ID: {user?.institutionId || "CMC-001"}</span>
           </div>
-          <button
-            onClick={() => setShowNewReqForm(!showNewReqForm)}
-            className="flex items-center gap-2 bg-gradient-to-r from-primary to-primary-container text-white px-5 py-3 rounded-full font-bold text-sm shadow-lg shadow-primary/20 hover:scale-105 active:scale-95 transition-all"
-          >
-            <span className="material-symbols-outlined text-sm">campaign</span>
-            Broadcast Request
+          <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
+            {hospital?.name || "City Medical Center"} Console
+          </h1>
+          <p className="text-teal-100 text-sm sm:text-base font-medium">
+            Monitor real-time inventory across 8 blood groups, receive predictive AI depletion alerts, and check in arriving donors.
+          </p>
+        </div>
+        <div className="flex items-center gap-3 z-10 shrink-0">
+          <button onClick={fetchHospitalData} className="px-4 py-3 bg-white/10 hover:bg-white/20 backdrop-blur-md rounded-2xl font-bold text-xs flex items-center gap-2 border border-white/20 transition-all">
+            <span className={`material-symbols-outlined text-base ${loading ? "animate-spin" : ""}`}>refresh</span>
+            <span>Sync Telemetry</span>
           </button>
         </div>
-
-        {/* Critical shortage warning */}
-        {criticalTypes.length > 0 && (
-          <div className="relative z-10 mt-4 flex items-center gap-3 bg-error/5 border border-error/20 rounded-xl px-4 py-3">
-            <span className="material-symbols-outlined text-error animate-pulse-urgent" style={{ fontVariationSettings: "'FILL' 1" }}>warning</span>
-            <p className="text-sm text-error font-semibold">
-              Critical shortage: {criticalTypes.join(", ")} — Immediate broadcast recommended
-            </p>
-          </div>
-        )}
-      </section>
-
-      {/* Broadcast Request Form */}
-      {showNewReqForm && (
-        <section className="bg-white rounded-2xl p-6 border-2 border-primary/20 shadow-lg animate-slideInDown">
-          <h2 className="font-headline-md text-headline-md text-on-surface mb-4 flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary" style={{ fontVariationSettings: "'FILL' 1" }}>campaign</span>
-            New Emergency Request
-          </h2>
-          <form onSubmit={handleBroadcast} className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Blood Type */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-on-surface-variant uppercase">Blood Type Required</label>
-              <div className="grid grid-cols-4 gap-2">
-                {["A+","A-","B+","B-","O+","O-","AB+","AB-"].map(t => (
-                  <button key={t} type="button" onClick={() => setNewReq({...newReq, bloodType: t})}
-                    className={`py-2 text-xs font-bold rounded-lg border text-center transition-all ${
-                      newReq.bloodType === t ? "bg-primary border-primary text-white" : "border-outline-variant text-on-surface hover:bg-surface-container-low"
-                    }`}>{t}</button>
-                ))}
-              </div>
-            </div>
-
-            {/* Component */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-on-surface-variant uppercase">Blood Component</label>
-              <div className="grid grid-cols-2 gap-2">
-                {["Whole Blood","Platelets","Plasma","Power Red"].map(c => (
-                  <button key={c} type="button" onClick={() => setNewReq({...newReq, component: c})}
-                    className={`py-2 text-xs font-semibold rounded-lg border text-center transition-all ${
-                      newReq.component === c ? "bg-secondary border-secondary text-white" : "border-outline-variant text-on-surface hover:bg-surface-container-low"
-                    }`}>{c}</button>
-                ))}
-              </div>
-            </div>
-
-            {/* Units */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-on-surface-variant uppercase">Units Required (1–10)</label>
-              <input type="number" min="1" max="10" value={newReq.units}
-                onChange={e => setNewReq({...newReq, units: e.target.value})}
-                className="w-full bg-surface-container-low border-2 border-outline-variant rounded-lg p-3 text-sm outline-none focus:border-primary" />
-            </div>
-
-            {/* Urgency */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-on-surface-variant uppercase">Urgency Level</label>
-              <div className="grid grid-cols-3 gap-2">
-                {[{id:"regular",l:"Regular"},{id:"high",l:"High"},{id:"critical",l:"Critical"}].map(u => (
-                  <button key={u.id} type="button" onClick={() => setNewReq({...newReq, urgency: u.id})}
-                    className={`py-2 text-xs font-bold rounded-lg border transition-all ${
-                      newReq.urgency === u.id
-                        ? u.id === "critical" ? "bg-error border-error text-white"
-                          : u.id === "high" ? "bg-primary border-primary text-white"
-                          : "bg-secondary border-secondary text-white"
-                        : "border-outline-variant text-on-surface hover:bg-surface-container-low"
-                    }`}>{u.l}</button>
-                ))}
-              </div>
-            </div>
-
-            {/* Case ID */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-on-surface-variant uppercase">Patient Case ID (optional)</label>
-              <input type="text" value={newReq.caseId} onChange={e => setNewReq({...newReq, caseId: e.target.value})}
-                placeholder="Auto-generated if blank"
-                className="w-full bg-surface-container-low border-2 border-outline-variant rounded-lg p-3 text-sm outline-none focus:border-primary" />
-            </div>
-
-            <div className="flex items-end gap-3">
-              <button type="submit"
-                className="flex-1 py-3 bg-gradient-to-r from-primary to-primary-container text-white font-bold rounded-lg shadow-lg hover:scale-[1.02] transition-transform flex items-center justify-center gap-2">
-                <span className="material-symbols-outlined text-sm">send</span>
-                Broadcast Now
-              </button>
-              <button type="button" onClick={() => setShowNewReqForm(false)}
-                className="px-4 py-3 bg-surface-container-high text-on-surface rounded-lg border border-outline-variant/30 hover:bg-surface-container-highest transition-colors">
-                Cancel
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-
-      {/* Tabs */}
-      <div className="flex gap-1 bg-surface-container-high rounded-xl p-1">
-        {[
-          {id:"inventory", icon:"water_drop",    label:"Blood Inventory"},
-          {id:"requests",  icon:"campaign",       label:`Active Requests (${hospital.activeRequests.length})`},
-          {id:"staff",     icon:"badge",          label:"Staff"}
-        ].map(tab => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id)}
-            className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-bold transition-all ${
-              activeTab === tab.id ? "bg-white text-on-surface shadow-sm" : "text-on-surface-variant hover:text-on-surface"
-            }`}>
-            <span className="material-symbols-outlined text-sm" style={{ fontVariationSettings: activeTab === tab.id ? "'FILL' 1" : "'FILL' 0" }}>{tab.icon}</span>
-            <span className="hidden sm:inline">{tab.label}</span>
-          </button>
-        ))}
       </div>
 
-      {/* Tab: Inventory */}
-      {activeTab === "inventory" && (
-        <section className="bg-white rounded-2xl p-6 border border-outline-variant/20 shadow-sm animate-fadeIn">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="font-headline-md text-headline-md text-on-surface">Live Blood Inventory</h2>
-            <div className="flex items-center gap-1.5">
-              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-              <span className="text-xs text-on-surface-variant font-semibold">Live</span>
+      {/* AI Shortage Alert Banner */}
+      {shortages.length > 0 && (
+        <div className="bg-gradient-to-r from-red-600 to-rose-700 rounded-3xl p-6 text-white shadow-xl space-y-4 animate-shake">
+          <div className="flex items-center justify-between border-b border-white/20 pb-3">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-3xl animate-spin-slow" style={{ fontVariationSettings: "'FILL' 1" }}>
+                auto_awesome
+              </span>
+              <div>
+                <h3 className="text-lg font-black tracking-tight">AI Predictive Inventory Depletion Warning</h3>
+                <p className="text-xs text-red-100">Algorithmic consumption model anticipates critical shortages over the next 72 hours</p>
+              </div>
+            </div>
+            <span className="text-xs font-mono font-extrabold px-3 py-1 rounded-full bg-white/20 uppercase">
+              {shortages.length} Alert(s)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {shortages.map((alert, idx) => (
+              <div key={idx} className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/20 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-xl bg-white text-red-700 font-black text-lg flex items-center justify-center shadow-md shrink-0">
+                    {alert.bloodType}
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase font-extrabold px-2 py-0.5 rounded bg-black/20">
+                      {alert.currentUnits} / {alert.capacity} Units Left
+                    </span>
+                    <p className="text-xs mt-1 font-medium leading-tight">{alert.recommendation}</p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className="text-[10px] font-bold uppercase text-red-200 block">Stockout in</span>
+                  <span className="text-lg font-black font-mono">~{alert.projectedDaysRemaining} Days</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Real-Time Stock Gauge (8 Blood Groups) */}
+      <div className="bg-white dark:bg-surface-dim rounded-3xl p-6 sm:p-8 shadow-xl border border-outline-variant/40 space-y-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-xl font-black text-on-surface flex items-center gap-2">
+              <span>Real-Time Inventory Gauge</span>
+              {saving && <span className="text-xs text-secondary font-bold animate-pulse">(Saving updates to cloud...)</span>}
+            </h2>
+            <p className="text-xs text-on-surface-variant">Click + or - to instantly update hospital blood bank stock levels</p>
+          </div>
+          <span className="text-xs font-mono font-bold text-on-surface-variant px-3 py-1 rounded-full bg-surface-container-low border border-outline-variant/30">
+            Total Capacity: 420 Units
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          {["O-", "O+", "A+", "A-", "B+", "B-", "AB+", "AB-"].map((type) => {
+            const info = inventory[type] || { units: 10, capacity: 50 };
+            const ratio = info.units / (info.capacity || 1);
+            const isCritical = ratio < 0.25 || info.units <= 5;
+            const isLow = ratio < 0.5 && !isCritical;
+
+            return (
+              <div
+                key={type}
+                className={`p-5 rounded-2xl border transition-all duration-300 hover:-translate-y-1 hover:shadow-xl flex flex-col justify-between space-y-4 group ${
+                  isCritical
+                    ? "bg-red-50/80 dark:bg-red-950/30 border-red-300 text-red-950 dark:text-red-200 hover:shadow-red-500/10"
+                    : isLow
+                    ? "bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 text-amber-950 dark:text-amber-200 hover:shadow-amber-500/10"
+                    : "bg-white/80 dark:bg-surface-container-low/80 backdrop-blur-md border-outline-variant/30 text-on-surface hover:shadow-primary/5"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-lg border shadow-sm ${
+                    isCritical ? "bg-red-600 text-white border-red-700 animate-pulse" : isLow ? "bg-amber-500 text-white border-amber-600" : "bg-primary/10 text-primary border-primary/20"
+                  }`}>
+                    {type}
+                  </div>
+                  <div className="text-right">
+                    <span className={`text-[10px] uppercase font-extrabold px-2 py-0.5 rounded ${
+                      isCritical ? "bg-red-200 text-red-900" : isLow ? "bg-amber-200 text-amber-900" : "bg-emerald-500/10 text-emerald-600"
+                    }`}>
+                      {isCritical ? "CRITICAL" : isLow ? "LOW STOCK" : "STABLE"}
+                    </span>
+                    <p className="text-[10px] text-on-surface-variant font-mono mt-1">Cap: {info.capacity || 50}</p>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-2xl font-black font-mono">{info.units}</span>
+                    <span className="text-xs text-on-surface-variant font-bold">Units</span>
+                  </div>
+                  <div className="w-full bg-black/10 dark:bg-white/10 h-2 rounded-full overflow-hidden mt-1.5">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        isCritical ? "bg-red-600" : isLow ? "bg-amber-500" : "bg-secondary"
+                      }`}
+                      style={{ width: `${Math.min(100, Math.round(ratio * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* +/- Unit Adjusters */}
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-black/5 dark:border-white/5">
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateUnit(type, -1)}
+                    disabled={info.units <= 0}
+                    className="py-1.5 rounded-xl bg-white dark:bg-surface border border-outline-variant/40 text-xs font-black hover:bg-red-50 hover:text-red-600 active:scale-95 disabled:opacity-50 transition-all shadow-2xs"
+                  >
+                    -1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateUnit(type, +1)}
+                    className="py-1.5 rounded-xl bg-white dark:bg-surface border border-outline-variant/40 text-xs font-black hover:bg-emerald-50 hover:text-emerald-600 active:scale-95 transition-all shadow-2xs"
+                  >
+                    +1
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Active Donor ER Arrivals Table */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-xl sm:text-2xl font-black text-on-surface flex items-center gap-2">
+              <span>Active Donor ER Arrivals & Transfusions</span>
+              <span className="px-2.5 py-0.5 rounded-full bg-secondary/10 text-secondary text-xs font-extrabold border border-secondary/20">
+                {requests.length} Active Cases
+              </span>
+            </h2>
+            <p className="text-xs text-on-surface-variant">Check in arriving donors and verify transfusion completion</p>
+          </div>
+          <button onClick={fetchHospitalData} className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-secondary">
+            <span className={`material-symbols-outlined ${loading ? "animate-spin" : ""}`}>refresh</span>
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="py-16 text-center text-on-surface-variant">
+            <span className="w-10 h-10 border-4 border-secondary border-t-transparent rounded-full animate-spin mx-auto block mb-4" />
+            <p className="font-bold text-sm">Loading ER check-in queue...</p>
+          </div>
+        ) : requests.length === 0 ? (
+          <div className="p-12 text-center bg-surface-container-lowest rounded-3xl border border-outline-variant/40 space-y-2">
+            <span className="material-symbols-outlined text-4xl text-secondary" style={{ fontVariationSettings: "'FILL' 1" }}>domain</span>
+            <h3 className="text-base font-black text-on-surface">No Pending ER Arrivals</h3>
+            <p className="text-xs text-on-surface-variant max-w-md mx-auto">All responding donors have completed their check-in and transfusion procedures.</p>
+          </div>
+        ) : (
+          <div className="bg-white dark:bg-surface-dim rounded-3xl border border-outline-variant/40 overflow-hidden shadow-xl">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-surface-container-low border-b border-outline-variant/30 text-[11px] font-black uppercase text-on-surface-variant tracking-wider">
+                    <th className="p-4">Patient / Ward</th>
+                    <th className="p-4">Group</th>
+                    <th className="p-4">Responding Hero</th>
+                    <th className="p-4">Live Status</th>
+                    <th className="p-4">ETA</th>
+                    <th className="p-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-outline-variant/20 text-xs font-medium">
+                  {requests.map((req) => {
+                    const isEnRoute = req.lifecycle === "en_route";
+                    const isArrived = req.lifecycle === "arrived";
+                    const isCompleted = req.lifecycle === "completed";
+                    const eta = req.liveRoute?.etaMinutes ?? 12;
+
+                    return (
+                      <tr key={req._id || req.id} className="hover:bg-surface-container-lowest/50 transition-colors">
+                        <td className="p-4">
+                          <p className="font-extrabold text-on-surface text-sm">{req.patientName}</p>
+                          <p className="text-[11px] text-on-surface-variant font-mono">Case #{req.patientCaseId || "ER-102"} · {req.units || 2} Units</p>
+                        </td>
+                        <td className="p-4">
+                          <span className="w-8 h-8 rounded-lg bg-red-600 text-white font-black text-xs inline-flex items-center justify-center shadow-xs">
+                            {req.bloodType}
+                          </span>
+                        </td>
+                        <td className="p-4">
+                          <p className="font-bold text-primary">{req.acceptedDonorName || "Waiting for Match"}</p>
+                          <p className="text-[11px] text-on-surface-variant font-mono">{req.acceptedDonorPhone || "+1 (555) 019-9988"}</p>
+                        </td>
+                        <td className="p-4">
+                          <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase inline-flex items-center gap-1 ${
+                            isCompleted
+                              ? "bg-emerald-500/10 text-emerald-600 border border-emerald-500/20"
+                              : isArrived
+                              ? "bg-emerald-500/20 text-emerald-700 border border-emerald-500/30 animate-bounce"
+                              : isEnRoute
+                              ? "bg-amber-500/10 text-amber-600 border border-amber-500/20"
+                              : "bg-primary/10 text-primary border border-primary/20"
+                          }`}>
+                            <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                            <span>{req.lifecycle?.toUpperCase()}</span>
+                          </span>
+                        </td>
+                        <td className="p-4 font-mono font-bold">
+                          {isCompleted ? "DONE" : isArrived ? "ARRIVED" : isEnRoute ? `${eta} MINS` : "SEARCHING"}
+                        </td>
+                        <td className="p-4 text-right space-x-2">
+                          <button
+                            onClick={() => onOpenChat && onOpenChat(req)}
+                            className="px-3 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant text-on-surface hover:border-secondary font-bold text-xs inline-flex items-center gap-1"
+                          >
+                            <span className="material-symbols-outlined text-sm">forum</span>
+                            <span>Chat</span>
+                          </button>
+
+                          {!isCompleted && (
+                            <button
+                              onClick={() => handleConfirmTransfusion(req)}
+                              className={`px-4 py-1.5 rounded-xl font-bold text-xs shadow-md transition-all inline-flex items-center gap-1 ${
+                                isArrived
+                                  ? "bg-emerald-600 text-white hover:bg-emerald-700 shadow-emerald-500/30"
+                                  : "bg-secondary text-white hover:bg-secondary/90 shadow-secondary/20"
+                              }`}
+                            >
+                              <span className="material-symbols-outlined text-sm" style={{ fontVariationSettings: "'FILL' 1" }}>check_circle</span>
+                              <span>{isArrived ? "Confirm Check-In & Transfuse 💉" : "Certify Transfusion"}</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
-          <div className="grid grid-cols-4 sm:grid-cols-8 gap-4">
-            {inventoryEntries.map(([bt, data]) => (
-              <BloodInventoryGauge key={bt} bloodType={bt} units={data.units} capacity={data.capacity} />
-            ))}
-          </div>
-          {/* Legend */}
-          <div className="mt-6 flex flex-wrap gap-4 pt-4 border-t border-outline-variant/10">
-            {[{c:"#006a62", l:"Good (≥70%)"},{c:"#d97706", l:"Low (40–70%)"},{c:"#b7131a", l:"Critical (<40%)"}].map(({c,l}) => (
-              <div key={l} className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full" style={{background:c}} />
-                <span className="text-xs text-on-surface-variant">{l}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+        )}
+      </div>
 
-      {/* Tab: Active Requests */}
-      {activeTab === "requests" && (
-        <section className="bg-white rounded-2xl border border-outline-variant/20 shadow-sm overflow-hidden animate-fadeIn">
-          <div className="px-6 py-4 border-b border-outline-variant/10 flex items-center justify-between">
-            <h2 className="font-headline-md text-headline-md text-on-surface">Active Requests</h2>
-            <span className="text-xs text-on-surface-variant">{hospital.activeRequests.length} open</span>
-          </div>
-          <div className="divide-y divide-outline-variant/10">
-            {hospital.activeRequests.length === 0 ? (
-              <div className="py-12 text-center text-on-surface-variant">
-                <span className="material-symbols-outlined text-4xl mb-2 block opacity-30">check_circle</span>
-                <p className="text-sm">No active requests. Blood supply is well stocked!</p>
-              </div>
-            ) : (
-              hospital.activeRequests.map((req, idx) => {
-                const urg   = URGENCY_STYLES[req.urgency] || URGENCY_STYLES.regular;
-                const lc    = LIFECYCLE_LABELS[req.lifecycle] || LIFECYCLE_LABELS.posted;
-                return (
-                  <div key={req.id} className="p-5 hover:bg-surface-container-low transition-colors animate-fadeIn" style={{animationDelay:`${idx*60}ms`}}>
-                    <div className="flex flex-col md:flex-row md:items-center gap-4">
-                      {/* Blood type badge */}
-                      <div className="flex items-center gap-4 min-w-[180px]">
-                        <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center font-extrabold text-primary text-lg">
-                          {req.bloodType}
-                        </div>
-                        <div>
-                          <p className="font-bold text-on-surface text-sm">{req.component}</p>
-                          <p className="text-xs text-on-surface-variant">{req.units} unit{req.units !== 1 ? "s" : ""} · {req.postedAt}</p>
-                        </div>
-                      </div>
-                      {/* Badges */}
-                      <div className="flex flex-wrap gap-2">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border ${urg.badge}`}>{urg.label}</span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-surface-container-high text-on-surface-variant border border-outline-variant/20">
-                          Case: {req.caseId}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${lc.color}`}>
-                          {lc.label}
-                        </span>
-                        {req.matchedCount > 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-secondary/10 text-secondary">
-                            {req.matchedCount} donor{req.matchedCount !== 1 ? "s" : ""} matched
-                          </span>
-                        )}
-                      </div>
-                      {/* Lifecycle tracker */}
-                      <div className="flex-1 min-w-[200px]">
-                        <LifecycleTracker currentState={req.lifecycle} compact />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Tab: Staff */}
-      {activeTab === "staff" && (
-        <section className="bg-white rounded-2xl border border-outline-variant/20 shadow-sm overflow-hidden animate-fadeIn">
-          <div className="px-6 py-4 border-b border-outline-variant/10 flex items-center justify-between">
-            <h2 className="font-headline-md text-headline-md text-on-surface">Staff Management</h2>
-            <span className="text-xs text-on-surface-variant">{hospital.staff.length} members</span>
-          </div>
-          <div className="divide-y divide-outline-variant/10">
-            {hospital.staff.map((member, idx) => (
-              <div key={member.id} className="flex items-center gap-4 px-6 py-4 hover:bg-surface-container-low transition-colors animate-fadeIn" style={{animationDelay:`${idx*60}ms`}}>
-                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-secondary to-secondary/60 text-white flex items-center justify-center font-bold text-sm flex-shrink-0">
-                  {member.name.split(" ").map(n => n[0]).join("").slice(0,2)}
-                </div>
-                <div className="flex-1">
-                  <p className="font-bold text-sm text-on-surface">{member.name}</p>
-                  <p className="text-xs text-on-surface-variant">{member.role}</p>
-                </div>
-                <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase ${
-                  member.status === "active" ? "bg-secondary/10 text-secondary" : "bg-amber-100 text-amber-700"
-                }`}>
-                  {member.status === "active" ? "Active" : "On Leave"}
-                </span>
-                <button className="w-8 h-8 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface-variant hover:bg-surface-container-highest transition-colors">
-                  <span className="material-symbols-outlined text-sm">more_vert</span>
-                </button>
-              </div>
-            ))}
-          </div>
-          <div className="px-6 py-4 border-t border-outline-variant/10">
-            <button className="flex items-center gap-2 text-secondary font-bold text-sm hover:underline">
-              <span className="material-symbols-outlined text-sm">person_add</span>
-              Invite Staff Member
-            </button>
-          </div>
-        </section>
-      )}
     </div>
   );
 }
